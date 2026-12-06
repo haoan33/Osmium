@@ -17,7 +17,8 @@ public enum AuxTransferType : byte
     FileClipboard = 5,
     PortMapping = 6,
     FileWorkspaceControl = 7,
-    FileWorkspaceData = 8
+    FileWorkspaceData = 8,
+    RemoteDrive = 9
 }
 
 public enum AuxTransferRejectReason : byte
@@ -82,6 +83,7 @@ public sealed class AuxTransferChannel : IDisposable
     private const int ChunkRetransmitMs = 130;
     private const int IdleTimeoutMs = 18000;
     internal const int MaxPortPacketBytes = 16 * 1024 + 5;
+    internal const int MaxRemoteDrivePacketBytes = 256 * 1024;
     public static string ReceivedFilesDirectory
     {
         get
@@ -127,6 +129,7 @@ public sealed class AuxTransferChannel : IDisposable
     private uint _activeWallpaperOutId;
     private WindowsFileClipboard? _fileClipboard;
     private PortMappingHost? _portMappingHost;
+    private RemoteDriveHost? _remoteDriveHost;
 
     private readonly Thread _pumpThread;
     private readonly AutoResetEvent _pumpWake = new(false);
@@ -152,6 +155,7 @@ public sealed class AuxTransferChannel : IDisposable
     public event Action<AuxTransferProgress>? TransferProgressChanged;
     internal Func<byte[], Task<bool>>? PortPacketReceived { get; set; }
     internal Action<byte[]>? WorkspaceControlReceived { get; set; }
+    internal Action<byte[]>? RemoteDrivePacketReceived { get; set; }
     internal Func<uint, long, WorkspaceFileSink?>? OpenWorkspaceFile { get; set; }
     private FileWorkspace? _fileWorkspaceHost;
 
@@ -160,6 +164,9 @@ public sealed class AuxTransferChannel : IDisposable
 
     internal void EnablePortMappingHost(Func<string, int, CancellationToken, Task<bool>> approve) =>
         _portMappingHost = new PortMappingHost(this, approve);
+
+    internal void EnableRemoteDriveHost(Func<bool> isAllowed) =>
+        _remoteDriveHost = new RemoteDriveHost(this, isAllowed, _log);
 
     public AuxTransferChannel(
         bool isController,
@@ -276,6 +283,15 @@ public sealed class AuxTransferChannel : IDisposable
 
     internal Task<bool> SendWorkspaceControlAsync(byte[] packet, CancellationToken cancellationToken) =>
         SendSmallPacketAsync(AuxTransferType.FileWorkspaceControl, packet, cancellationToken);
+
+    internal Task<bool> SendRemoteDrivePacketAsync(byte[] packet, CancellationToken cancellationToken)
+    {
+        if (_disposed || cancellationToken.IsCancellationRequested || packet.Length is < 9 or > MaxRemoteDrivePacketBytes)
+            return Task.FromResult(false);
+
+        return SendTrackedStreamAsync(AuxTransferType.RemoteDrive, new MemoryStream(packet, writable: false),
+            packet.Length, cancellationToken);
+    }
 
     private Task<bool> SendSmallPacketAsync(AuxTransferType type, byte[] packet, CancellationToken cancellationToken)
     {
@@ -869,6 +885,10 @@ public sealed class AuxTransferChannel : IDisposable
             AuxTransferType.FileWorkspaceData => OpenWorkspaceFile != null && workspaceGrant != 0 &&
                 _incoming.Values.Count(t => t.TransferType == type) < FileWorkspace.MaxParallelFiles
                 ? AuxTransferRejectReason.None : AuxTransferRejectReason.Disabled,
+            AuxTransferType.RemoteDrive => RemoteDrivePacketReceived != null &&
+                totalBytes is >= 9 and <= MaxRemoteDrivePacketBytes &&
+                _incoming.Values.Count(t => t.TransferType == type) < 64
+                ? AuxTransferRejectReason.None : AuxTransferRejectReason.Disabled,
             _ => ValidateIncomingTransfer?.Invoke(type, totalBytes) ?? AuxTransferRejectReason.None
         };
         if (reject == AuxTransferRejectReason.None && clipboardRequestId != 0 &&
@@ -1346,6 +1366,10 @@ public sealed class AuxTransferChannel : IDisposable
                 {
                     WorkspaceControlReceived?.Invoke(memBytes);
                 }
+                else if (inc.TransferType == AuxTransferType.RemoteDrive && memBytes != null)
+                {
+                    RemoteDrivePacketReceived?.Invoke(memBytes);
+                }
                 else if (inc.TransferType == AuxTransferType.FileBatch && stagedRoots != null)
                 {
                     bool pasteReplayed = _fileClipboard?.ReceiveFiles(stagedRoots, inc.ClipboardRequestId) == true;
@@ -1697,6 +1721,7 @@ public sealed class AuxTransferChannel : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _remoteDriveHost?.Dispose();
         _fileWorkspaceHost?.Dispose();
         _portMappingHost?.Dispose();
         _fileClipboard?.Dispose();

@@ -36,6 +36,9 @@ class MainActivity : FlutterActivity() {
     private var surfaceBridge: VideoSurfaceBridge? = null
     private val inputBridge = InputCaptureBridge()
     private val chatAudioBridge = ChatAudioBridge()
+    private val remoteDriveProvider by lazy { RemoteDriveProvider(applicationContext) }
+    private var pendingDrivePickResult: MethodChannel.Result? = null
+    private val reqPickRemoteDrive = 4207
     private val avatarExecutor = Executors.newSingleThreadExecutor()
     private var pointerCaptureActive = false
     private var pointerCaptureDesired = false
@@ -338,6 +341,43 @@ class MainActivity : FlutterActivity() {
                 }
                 "hasExternalPhysicalKeyboard" -> {
                     result.success(ExternalKeyboardBridge.hasExternalPhysicalKeyboard(this))
+                }
+                "remoteDrivePickFolder" -> {
+                    pendingDrivePickResult?.success(null)
+                    pendingDrivePickResult = result
+                    try {
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(
+                            remoteDriveProvider.createPickFolderIntent(),
+                            reqPickRemoteDrive
+                        )
+                    } catch (_: Exception) {
+                        pendingDrivePickResult = null
+                        result.success(null)
+                    }
+                }
+                "remoteDriveGetSaved" -> {
+                    avatarExecutor.execute {
+                        val saved = remoteDriveProvider.getSavedTree()
+                        runOnUiThread { result.success(saved) }
+                    }
+                }
+                "remoteDriveSetActive" -> {
+                    val uri = call.argument<String>("uri")
+                    avatarExecutor.execute {
+                        val ok = remoteDriveProvider.setActiveTreeUri(uri)
+                        runOnUiThread { result.success(ok) }
+                    }
+                }
+                "remoteDriveHandleRpc" -> {
+                    val packet = call.argument<ByteArray>("packet")
+                    if (packet == null || packet.isEmpty()) {
+                        result.success(null)
+                    } else {
+                        remoteDriveProvider.handleRpcAsync(packet) { resp ->
+                            runOnUiThread { result.success(resp) }
+                        }
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -685,7 +725,30 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == reqPickRemoteDrive) {
+            val cb = pendingDrivePickResult
+            pendingDrivePickResult = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb?.success(null)
+            } else {
+                avatarExecutor.execute {
+                    val info = remoteDriveProvider.savePickedTree(uri)
+                    runOnUiThread { cb?.success(info) }
+                }
+            }
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onDestroy() {
+        pendingDrivePickResult?.success(null)
+        pendingDrivePickResult = null
+        remoteDriveProvider.dispose()
         ExternalKeyboardBridge.setSessionInterceptActive(false)
         ExternalKeyboardBridge.setActivityResumed(false)
         ExternalKeyboardBridge.attachInputBridge(null)

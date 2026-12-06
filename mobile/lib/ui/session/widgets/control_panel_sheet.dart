@@ -1064,6 +1064,51 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             ],
           ),
         ),
+        if (Platform.isAndroid && !ctrl.viewOnly)
+          AnimatedBuilder(
+            animation: ctrl,
+            builder: (context, _) {
+              if (ctrl.remoteDriveMounted) {
+                final mp = ctrl.remoteDriveMountPoint.isNotEmpty
+                    ? ctrl.remoteDriveMountPoint
+                    : '虚拟盘';
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _GroupButton(
+                          icon: Icons.usb_rounded,
+                          label: '已映射 $mp · 更换',
+                          onTap: () => ctrl.mountRemoteDrive(pickNew: true),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _GroupButton(
+                          icon: Icons.eject_rounded,
+                          label: '卸载磁盘',
+                          onTap: ctrl.unmountRemoteDrive,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _GroupButton(
+                  icon: Icons.usb_rounded,
+                  label: ctrl.remoteDriveBusy ? '正在挂载磁盘...' : '映射 U 盘 / 文件夹',
+                  onTap: () {
+                    if (!ctrl.remoteDriveBusy) {
+                      ctrl.mountRemoteDrive(pickNew: true);
+                    }
+                  },
+                ),
+              );
+            },
+          ),
         if (widget.onOpenChat != null)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),

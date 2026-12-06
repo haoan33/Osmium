@@ -965,6 +965,11 @@ public sealed partial class P2PCoordinator : IDisposable
                             FileTransferDirection.ControllerToHostOnly);
                 }
 
+                if (!viewOnly)
+                {
+                    auxChannel.EnableRemoteDriveHost(() => !_hostViewOnlySession && _settings.Settings.HostAllowFileTransfer);
+                }
+
                 auxChannel.ValidateIncomingTransfer = (type, totalBytes) =>
                 {
                     if (_hostViewOnlySession) return AuxTransferRejectReason.Disabled;

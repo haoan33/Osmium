@@ -640,6 +640,7 @@ public sealed partial class SettingsPage : Page
         RowHostSystemService.Title = LocalizationService.GetString("Host_RowSystemService");
         RowHostDrivers.Title = LocalizationService.GetString("Host_RowDrivers");
         RowHostVddDriver.Title = LocalizationService.GetString("Host_RowVddDriver");
+        RowHostWinFspDriver.Title = "虚拟磁盘驱动 (WinFsp)";
         RowHostAllowRemoteDriverMgmt.Title = LocalizationService.GetString("Host_RowAllowDriverMgmt");
         RowHostAllowRemoteDriverMgmt.Description = LocalizationService.GetString("Host_RowAllowDriverMgmtDesc");
         RowHostRequireDriverConfirm.Title = LocalizationService.GetString("Host_RowRequireDriverConfirm");

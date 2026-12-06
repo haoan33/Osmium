@@ -582,4 +582,80 @@ class PlatformBridge {
       return false;
     }
   }
+
+  Future<RemoteDriveFolderInfo?> pickRemoteDriveFolder() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _methodChannel.invokeMapMethod<String, dynamic>(
+        'remoteDrivePickFolder',
+      );
+      return RemoteDriveFolderInfo.fromMap(res);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<RemoteDriveFolderInfo?> getSavedRemoteDrive() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _methodChannel.invokeMapMethod<String, dynamic>(
+        'remoteDriveGetSaved',
+      );
+      return RemoteDriveFolderInfo.fromMap(res);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> setRemoteDriveActive(String? uri) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'remoteDriveSetActive',
+            {'uri': uri},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<Uint8List?> handleRemoteDriveRpc(Uint8List packet) async {
+    if (!Platform.isAndroid || packet.isEmpty) return null;
+    try {
+      final res = await _methodChannel.invokeMethod<Uint8List>(
+        'remoteDriveHandleRpc',
+        {'packet': packet},
+      );
+      return res;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class RemoteDriveFolderInfo {
+  const RemoteDriveFolderInfo({
+    required this.uri,
+    required this.label,
+    required this.totalBytes,
+    required this.freeBytes,
+  });
+
+  final String uri;
+  final String label;
+  final int totalBytes;
+  final int freeBytes;
+
+  static RemoteDriveFolderInfo? fromMap(Map<String, dynamic>? map) {
+    if (map == null) return null;
+    final uri = map['uri']?.toString() ?? '';
+    if (uri.isEmpty) return null;
+    return RemoteDriveFolderInfo(
+      uri: uri,
+      label: map['label']?.toString() ?? 'Osmium USB',
+      totalBytes: (map['totalBytes'] as num?)?.toInt() ?? (64 * 1024 * 1024 * 1024),
+      freeBytes: (map['freeBytes'] as num?)?.toInt() ?? (32 * 1024 * 1024 * 1024),
+    );
+  }
 }

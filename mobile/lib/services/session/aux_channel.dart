@@ -9,7 +9,8 @@ enum AuxTransferType {
   clipboardText(1),
   clipboardImage(2),
   fileBatch(3),
-  desktopWallpaper(4);
+  desktopWallpaper(4),
+  remoteDrive(9);
 
   const AuxTransferType(this.wireValue);
   final int wireValue;
@@ -19,6 +20,7 @@ enum AuxTransferType {
     2 => AuxTransferType.clipboardImage,
     3 => AuxTransferType.fileBatch,
     4 => AuxTransferType.desktopWallpaper,
+    9 => AuxTransferType.remoteDrive,
     _ => null,
   };
 }
@@ -109,10 +111,10 @@ class AuxTransferChannel {
     bool reliableUnderlyingTransport = false,
   }) : _startRetransmitMs = reliableUnderlyingTransport ? 600 : 200,
        _chunkRetransmitMs = reliableUnderlyingTransport ? 600 : 140,
-       _maxBurst = reliableUnderlyingTransport ? 20 : 10 {
+       _maxBurst = reliableUnderlyingTransport ? 32 : 24 {
     _sendRaw = sendRaw;
     _pumpTimer = Timer.periodic(
-      const Duration(milliseconds: 20),
+      const Duration(milliseconds: 10),
       (_) => _pump(),
     );
   }
@@ -126,7 +128,7 @@ class AuxTransferChannel {
   static const int _kindTransferCancel = 14;
 
   static const int _chunkSize = 1160;
-  static const int _windowSize = 48;
+  static const int _windowSize = 128;
 
   static final List<int> _crc32Table = _buildCrc32Table();
 
@@ -145,11 +147,13 @@ class AuxTransferChannel {
   final _clipboardTextCtrl = StreamController<String>.broadcast();
   final _filesReceivedCtrl = StreamController<List<String>>.broadcast();
   final _desktopWallpaperCtrl = StreamController<Uint8List>.broadcast();
+  final _remoteDriveCtrl = StreamController<Uint8List>.broadcast();
   final _progressCtrl = StreamController<AuxTransferProgressEvent>.broadcast();
 
   Stream<String> get clipboardTextStream => _clipboardTextCtrl.stream;
   Stream<List<String>> get filesReceivedStream => _filesReceivedCtrl.stream;
   Stream<Uint8List> get desktopWallpaperStream => _desktopWallpaperCtrl.stream;
+  Stream<Uint8List> get remoteDrivePacketStream => _remoteDriveCtrl.stream;
   Stream<AuxTransferProgressEvent> get progressStream => _progressCtrl.stream;
 
   void sendFeatureConfig({
@@ -175,6 +179,11 @@ class AuxTransferChannel {
     if (_disposed || text.isEmpty) return;
     final bytes = Uint8List.fromList(utf8.encode(text));
     _startOutgoing(AuxTransferType.clipboardText, bytes, 1, 'clipboard.txt');
+  }
+
+  void sendRemoteDrivePacket(Uint8List packet) {
+    if (_disposed || packet.length < 9) return;
+    _startOutgoing(AuxTransferType.remoteDrive, packet, 1, '');
   }
 
   Future<void> sendFile(File file) async {
@@ -336,6 +345,7 @@ class AuxTransferChannel {
       return;
     }
     tr.startAccepted = true;
+    _pump();
   }
 
   void _handleTransferChunk(Uint8List data) {
@@ -445,6 +455,10 @@ class AuxTransferChannel {
     } else if (inc.type == AuxTransferType.desktopWallpaper) {
       if (bytes.isNotEmpty && bytes.length == inc.totalBytes) {
         _desktopWallpaperCtrl.add(bytes);
+      }
+    } else if (inc.type == AuxTransferType.remoteDrive) {
+      if (bytes.length >= 9 && bytes.length == inc.totalBytes) {
+        _remoteDriveCtrl.add(bytes);
       }
     } else if (inc.type == AuxTransferType.fileBatch && bytes.length >= 4) {
       try {
@@ -646,6 +660,7 @@ class AuxTransferChannel {
     _clipboardTextCtrl.close();
     _filesReceivedCtrl.close();
     _desktopWallpaperCtrl.close();
+    _remoteDriveCtrl.close();
     _progressCtrl.close();
   }
 }

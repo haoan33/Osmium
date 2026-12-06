@@ -444,7 +444,20 @@ class RemoteSessionController extends ChangeNotifier {
   StreamSubscription<String>? _auxClipSub;
   StreamSubscription<List<String>>? _auxFilesSub;
   StreamSubscription<Uint8List>? _auxWallpaperSub;
+  StreamSubscription<Uint8List>? _auxRemoteDriveSub;
   StreamSubscription<AuxTransferProgressEvent>? _auxProgressSub;
+
+  bool _remoteDriveMounted = false;
+  bool get remoteDriveMounted => _remoteDriveMounted;
+  bool _remoteDriveBusy = false;
+  bool get remoteDriveBusy => _remoteDriveBusy;
+  String _remoteDriveMountPoint = '';
+  String get remoteDriveMountPoint => _remoteDriveMountPoint;
+  String _remoteDriveLabel = '';
+  String get remoteDriveLabel => _remoteDriveLabel;
+  String? _remoteDriveError;
+  String? get remoteDriveError => _remoteDriveError;
+  Timer? _remoteDriveMountTimer;
 
   bool _disposed = false;
   bool _cancelling = false;
@@ -1861,6 +1874,10 @@ class RemoteSessionController extends ChangeNotifier {
       }
     });
 
+    _auxRemoteDriveSub = _auxChannel!.remoteDrivePacketStream.listen(
+      _handleRemoteDrivePacket,
+    );
+
     _auxProgressSub = _auxChannel!.progressStream.listen((p) {
       _lastTransferProgress = p;
       notifyListeners();
@@ -2875,6 +2892,132 @@ class RemoteSessionController extends ChangeNotifier {
     await _auxChannel!.sendFile(file);
   }
 
+  static const int _rdOpMountRequest = 0x01;
+  static const int _rdOpUnmountRequest = 0x02;
+  static const int _rdOpMountStatus = 0x03;
+
+  Future<void> mountRemoteDrive({bool pickNew = false}) async {
+    if (!Platform.isAndroid || _viewOnly || _auxChannel == null || _remoteDriveBusy) {
+      return;
+    }
+    _remoteDriveBusy = true;
+    _remoteDriveError = null;
+    notifyListeners();
+
+    try {
+      RemoteDriveFolderInfo? folder;
+      if (!pickNew) {
+        folder = await platformBridge.getSavedRemoteDrive();
+      }
+      folder ??= await platformBridge.pickRemoteDriveFolder();
+      if (_disposed || folder == null) {
+        _remoteDriveBusy = false;
+        notifyListeners();
+        return;
+      }
+
+      final active = await platformBridge.setRemoteDriveActive(folder.uri);
+      if (_disposed || !active || _auxChannel == null) {
+        _remoteDriveBusy = false;
+        _emitToast('无法访问所选目录，请重新选择');
+        notifyListeners();
+        return;
+      }
+
+      _remoteDriveLabel = folder.label;
+      final metaJson = utf8.encode(
+        jsonEncode({
+          'label': folder.label,
+          'readOnly': false,
+          'totalBytes': folder.totalBytes,
+          'freeBytes': folder.freeBytes,
+        }),
+      );
+      final pkt = Uint8List(9 + metaJson.length);
+      pkt[0] = _rdOpMountRequest;
+      pkt.setAll(9, metaJson);
+      _auxChannel!.sendRemoteDrivePacket(pkt);
+
+      _remoteDriveMountTimer?.cancel();
+      _remoteDriveMountTimer = Timer(const Duration(seconds: 10), () {
+        if (_disposed || !_remoteDriveBusy) return;
+        _remoteDriveBusy = false;
+        _remoteDriveError = 'TIMEOUT';
+        _emitToast('挂载超时，请确认电脑端已更新到 v1.5.0 且已安装 WinFsp');
+        notifyListeners();
+      });
+      notifyListeners();
+    } catch (_) {
+      _remoteDriveBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> unmountRemoteDrive() async {
+    if (!Platform.isAndroid) return;
+    _remoteDriveMountTimer?.cancel();
+    _remoteDriveMountTimer = null;
+    if (_auxChannel != null && (_remoteDriveMounted || _remoteDriveBusy)) {
+      final pkt = Uint8List(9);
+      pkt[0] = _rdOpUnmountRequest;
+      _auxChannel!.sendRemoteDrivePacket(pkt);
+    }
+    await platformBridge.setRemoteDriveActive(null);
+    if (_disposed) return;
+    _remoteDriveMounted = false;
+    _remoteDriveBusy = false;
+    _remoteDriveMountPoint = '';
+    _remoteDriveError = null;
+    _emitToast('已卸载远程磁盘');
+    notifyListeners();
+  }
+
+  void _handleRemoteDrivePacket(Uint8List packet) {
+    if (_disposed || packet.length < 9) return;
+    final op = packet[0];
+    if (op == _rdOpMountStatus) {
+      _remoteDriveMountTimer?.cancel();
+      _remoteDriveMountTimer = null;
+      _remoteDriveBusy = false;
+      try {
+        final map = jsonDecode(
+          utf8.decode(packet.sublist(9), allowMalformed: true),
+        ) as Map<String, dynamic>;
+        final mounted = map['mounted'] == true;
+        final mp = map['mountPoint']?.toString() ?? '';
+        final label = map['label']?.toString() ?? _remoteDriveLabel;
+        final code = map['code']?.toString() ?? '';
+        final message = map['message']?.toString() ?? '';
+
+        _remoteDriveMounted = mounted;
+        _remoteDriveMountPoint = mounted ? mp : '';
+        if (label.isNotEmpty) _remoteDriveLabel = label;
+        _remoteDriveError = mounted ? null : code;
+
+        if (mounted) {
+          _emitToast('已映射至电脑 $mp 盘（$label）');
+        } else if (code == 'WINFSP_NOT_INSTALLED') {
+          unawaited(platformBridge.setRemoteDriveActive(null));
+          _emitToast('电脑端未安装 WinFsp 虚拟盘驱动，请在电脑端 Osmium 设置中一键安装');
+        } else if (code != 'UNMOUNTED' && message.isNotEmpty) {
+          unawaited(platformBridge.setRemoteDriveActive(null));
+          _emitToast(message);
+        }
+      } catch (_) {}
+      notifyListeners();
+      return;
+    }
+
+    // Filesystem RPC request from Windows WinFsp host: execute on Android SAF background pool.
+    unawaited(_dispatchRemoteDriveRpc(packet));
+  }
+
+  Future<void> _dispatchRemoteDriveRpc(Uint8List packet) async {
+    final resp = await platformBridge.handleRemoteDriveRpc(packet);
+    if (_disposed || resp == null || resp.length < 9) return;
+    _auxChannel?.sendRemoteDrivePacket(resp);
+  }
+
   Future<void> disconnect({
     bool notifySignaling = true,
     bool resetState = true,
@@ -2893,6 +3036,15 @@ class RemoteSessionController extends ChangeNotifier {
     chatService.destroyCurrentSession();
     unawaited(platformBridge.chatCancelVoiceRecord());
     unawaited(platformBridge.chatStopWavPlayback());
+    _remoteDriveMountTimer?.cancel();
+    _remoteDriveMountTimer = null;
+    if (_remoteDriveMounted || _remoteDriveBusy) {
+      _remoteDriveMounted = false;
+      _remoteDriveBusy = false;
+      _remoteDriveMountPoint = '';
+      _remoteDriveError = null;
+      unawaited(platformBridge.setRemoteDriveActive(null));
+    }
     final restoreOrientation = platformBridge.setOrientationLock(0);
     _eventPollTimer?.cancel();
     _eventPollTimer = null;
@@ -2934,6 +3086,8 @@ class RemoteSessionController extends ChangeNotifier {
     _auxFilesSub = null;
     await _auxWallpaperSub?.cancel();
     _auxWallpaperSub = null;
+    await _auxRemoteDriveSub?.cancel();
+    _auxRemoteDriveSub = null;
     await _auxProgressSub?.cancel();
     _auxProgressSub = null;
 

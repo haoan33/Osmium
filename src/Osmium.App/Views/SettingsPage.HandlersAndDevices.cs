@@ -840,9 +840,43 @@ public sealed partial class SettingsPage : Page
             UninstallVddDriverBtn.Content = LocalizationService.GetString("Host_DriversUninstallBtn");
             InstallVddDriverBtn.IsEnabled = !locked;
             UninstallVddDriverBtn.IsEnabled = (vddReady || vddInstalled) && !locked;
+
+            bool winFspReady = Osmium.Core.Services.WinFspNative.IsWinFspInstalled(out _);
+            RowHostWinFspDriver.Description = winFspReady
+                ? "已安装，支持将远程平板 U 盘或文件夹映射为本机盘符"
+                : "未安装，安装后可将平板插接的 U 盘或文件夹映射为 Windows 盘符";
+            InstallWinFspDriverBtn.Content = winFspReady ? "重新安装" : "一键安装";
+            InstallWinFspDriverBtn.IsEnabled = true;
         }
         catch
         {
+        }
+    }
+
+    private async void InstallWinFspDriverBtn_Click(object sender, RoutedEventArgs e)
+    {
+        InstallWinFspDriverBtn.IsEnabled = false;
+        InstallWinFspDriverBtn.Content = "正在下载安装...";
+        try
+        {
+            var (ok, msg) = await Osmium.Core.Services.WinFspNative.InstallWinFspAsync();
+            RowHostWinFspDriver.Description = msg;
+            if (XamlRoot != null)
+            {
+                var dlg = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    RequestedTheme = ActualTheme,
+                    Title = ok ? "WinFsp 安装成功" : "WinFsp 安装提示",
+                    Content = msg,
+                    CloseButtonText = "确定"
+                };
+                await dlg.ShowAsync();
+            }
+        }
+        finally
+        {
+            RefreshHostDriverRowStatus();
         }
     }
 
