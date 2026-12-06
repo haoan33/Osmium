@@ -127,7 +127,9 @@ namespace osmium::proto
         InstallVirtualDrivers = 4,
         UninstallVirtualDrivers = 5,
         EnablePrivacyScreen = 6,
-        DisablePrivacyScreen = 7
+        DisablePrivacyScreen = 7,
+        EnableHostMute = 8,
+        DisableHostMute = 9
     };
 
 #pragma pack(push, 1)

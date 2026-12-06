@@ -121,6 +121,8 @@ class _SessionViewState extends State<SessionView>
   // Focus hopping between two fields passes through nothing for a poll or
   // two; the IME waits that out instead of flickering.
   Timer? _lowerTimer;
+  Timer? _railAutoHideTimer;
+  static const Duration _railAutoHideDelay = Duration(seconds: 4);
   final Map<PhysicalKeyboardKey, WinKeySpec> _heldPhysicalKeys = {};
 
   @override
@@ -135,9 +137,12 @@ class _SessionViewState extends State<SessionView>
     widget.signals.phase.addListener(_onPhaseChanged);
     widget.signals.firstFrame.addListener(_onFirstFrame);
     widget.signals.textFocus.addListener(_onTextFocus);
+    widget.controller.onExternalPointerInteraction = _onCanvasUserInteraction;
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _onFirstFrame();
     _syncAccessibilityIntercept(force: true);
+    _syncPointerCapture();
+    _scheduleRailAutoHide();
   }
 
   void _syncAccessibilityIntercept({bool force = false}) {
@@ -154,6 +159,58 @@ class _SessionViewState extends State<SessionView>
     widget.controller.setAccessibilityKeyInterceptActive(active, force: force);
   }
 
+  void _syncPointerCapture() {
+    if (!Platform.isAndroid) return;
+    final desired =
+        mounted &&
+        _appResumed &&
+        !widget.panelOpen &&
+        !widget.chatOpen &&
+        !widget.touchEditorOpen &&
+        widget.keyboardMode != KeyboardOverlayMode.systemIme &&
+        widget.signals.phase.value == SessionPhase.streaming;
+    unawaited(widget.controller.setPointerCaptureDesired(desired));
+  }
+
+  void _scheduleRailAutoHide() {
+    _railAutoHideTimer?.cancel();
+    _railAutoHideTimer = null;
+    if (!mounted ||
+        !widget.settings.autoHideSessionRail ||
+        _railFolded ||
+        widget.panelOpen ||
+        widget.chatOpen ||
+        widget.touchEditing ||
+        widget.keyboardMode != KeyboardOverlayMode.none ||
+        widget.signals.phase.value != SessionPhase.streaming) {
+      return;
+    }
+    _railAutoHideTimer = Timer(_railAutoHideDelay, () {
+      if (!mounted ||
+          !widget.settings.autoHideSessionRail ||
+          _railFolded ||
+          widget.panelOpen ||
+          widget.chatOpen ||
+          widget.touchEditing ||
+          widget.keyboardMode != KeyboardOverlayMode.none) {
+        return;
+      }
+      _setRailFolded(true);
+    });
+  }
+
+  void _onCanvasUserInteraction() {
+    if (!mounted ||
+        !widget.settings.autoHideSessionRail ||
+        _railFolded ||
+        widget.panelOpen ||
+        widget.chatOpen ||
+        widget.touchEditing) {
+      return;
+    }
+    _setRailFolded(true);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final nextResumed = state == AppLifecycleState.resumed;
@@ -165,6 +222,7 @@ class _SessionViewState extends State<SessionView>
       unawaited(widget.controller.refreshAccessibilityServiceStatus());
     }
     _syncAccessibilityIntercept(force: nextResumed);
+    _syncPointerCapture();
   }
 
   bool _onHardwareKey(KeyEvent event) {
@@ -184,7 +242,7 @@ class _SessionViewState extends State<SessionView>
         return true;
       }
       _heldPhysicalKeys[event.physicalKey] = spec;
-      widget.controller.sendHardwareKey(spec, true);
+      widget.controller.sendKey(spec, true);
       return true;
     }
     if (event is KeyUpEvent) {
@@ -193,7 +251,7 @@ class _SessionViewState extends State<SessionView>
         return true;
       }
       _heldPhysicalKeys.remove(event.physicalKey);
-      widget.controller.sendHardwareKey(spec, false);
+      widget.controller.sendKey(spec, false);
       return true;
     }
     return false;
@@ -202,7 +260,7 @@ class _SessionViewState extends State<SessionView>
   void _releaseHeldPhysicalKeys() {
     if (_heldPhysicalKeys.isEmpty) return;
     for (final spec in _heldPhysicalKeys.values) {
-      widget.controller.sendHardwareKey(spec, false);
+      widget.controller.sendKey(spec, false);
     }
     _heldPhysicalKeys.clear();
   }
@@ -210,6 +268,13 @@ class _SessionViewState extends State<SessionView>
   @override
   void didUpdateWidget(covariant SessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (oldWidget.controller.onExternalPointerInteraction ==
+          _onCanvasUserInteraction) {
+        oldWidget.controller.onExternalPointerInteraction = null;
+      }
+      widget.controller.onExternalPointerInteraction = _onCanvasUserInteraction;
+    }
     if ((widget.panelOpen && !oldWidget.panelOpen) ||
         (widget.chatOpen && !oldWidget.chatOpen) ||
         (widget.touchEditorOpen && !oldWidget.touchEditorOpen) ||
@@ -237,11 +302,17 @@ class _SessionViewState extends State<SessionView>
       _savedRailFolded = false;
     }
     _syncAccessibilityIntercept();
+    _syncPointerCapture();
+    _scheduleRailAutoHide();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.controller.onExternalPointerInteraction ==
+        _onCanvasUserInteraction) {
+      widget.controller.onExternalPointerInteraction = null;
+    }
     widget.controller.setAccessibilityKeyInterceptActive(false);
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _releaseHeldPhysicalKeys();
@@ -249,6 +320,7 @@ class _SessionViewState extends State<SessionView>
     widget.signals.firstFrame.removeListener(_onFirstFrame);
     widget.signals.textFocus.removeListener(_onTextFocus);
     _lowerTimer?.cancel();
+    _railAutoHideTimer?.cancel();
     _videoReveal.dispose();
     _keyboardBar.dispose();
     super.dispose();
@@ -259,16 +331,27 @@ class _SessionViewState extends State<SessionView>
       _releaseHeldPhysicalKeys();
     }
     _syncAccessibilityIntercept();
+    _syncPointerCapture();
+    _scheduleRailAutoHide();
     if (mounted) setState(() {});
   }
 
   void _setRailFolded(bool folded) {
     if (folded && widget.panelOpen) widget.onClosePanel();
-    if (_railFolded == folded) return;
+    if (_railFolded == folded) {
+      if (!folded) _scheduleRailAutoHide();
+      return;
+    }
     setState(() {
       _railFolded = folded;
       _savedRailFolded = folded;
     });
+    if (folded) {
+      _railAutoHideTimer?.cancel();
+      _railAutoHideTimer = null;
+    } else {
+      _scheduleRailAutoHide();
+    }
   }
 
   void _onFirstFrame() {
@@ -295,6 +378,10 @@ class _SessionViewState extends State<SessionView>
           widget.signals.phase.value != SessionPhase.streaming) {
         return;
       }
+      if (Platform.isAndroid) {
+        unawaited(_raiseImeIfNoExternalKeyboard(focus.serial));
+        return;
+      }
       _imeRaisedByFocus = true;
       widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
     } else if (_imeRaisedByFocus) {
@@ -307,6 +394,23 @@ class _SessionViewState extends State<SessionView>
         }
       });
     }
+  }
+
+  Future<void> _raiseImeIfNoExternalKeyboard(int serial) async {
+    final hasExtKeyboard = await widget.controller.platformBridge
+        .hasExternalPhysicalKeyboard();
+    if (hasExtKeyboard) return;
+    if (!mounted ||
+        !widget.settings.autoShowIme ||
+        _raisedForSerial != serial ||
+        !widget.signals.textFocus.value.active ||
+        widget.keyboardMode != KeyboardOverlayMode.none ||
+        widget.panelOpen ||
+        widget.signals.phase.value != SessionPhase.streaming) {
+      return;
+    }
+    _imeRaisedByFocus = true;
+    widget.onKeyboardModeChanged(KeyboardOverlayMode.systemIme);
   }
 
   void _setKeyboardMode(KeyboardOverlayMode mode) {
@@ -378,7 +482,7 @@ class _SessionViewState extends State<SessionView>
                 precisionDockBoundsKey: _precisionDockBoundsKey,
                 pinchZoomEnabled: settings.pinchZoomEnabled,
                 enableHaptics: settings.enableHaptics,
-                onUserInteraction: () {},
+                onUserInteraction: _onCanvasUserInteraction,
                 keyboardBar: _keyboardBar,
               ),
             ),

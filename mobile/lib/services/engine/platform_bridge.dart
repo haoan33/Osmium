@@ -95,6 +95,16 @@ class NativeAccessibilityStateEvent extends NativeInputEvent {
   final bool enabled;
 }
 
+class NativeTouchpadGestureEvent extends NativeInputEvent {
+  const NativeTouchpadGestureEvent({
+    required this.gesture,
+    this.delta = 0,
+  });
+
+  final String gesture;
+  final int delta;
+}
+
 class AccessibilityKeyboardStatus {
   const AccessibilityKeyboardStatus({
     this.enabledInSettings = false,
@@ -251,6 +261,11 @@ class PlatformBridge {
         return const NativeAccessibilityReleaseAllEvent();
       case 'a11y_state':
         return NativeAccessibilityStateEvent(raw['enabled'] == true);
+      case 'touchpad_gesture':
+        return NativeTouchpadGestureEvent(
+          gesture: (raw['gesture'] ?? '').toString(),
+          delta: (raw['delta'] as num?)?.toInt() ?? 0,
+        );
       default:
         return null;
     }
@@ -549,6 +564,18 @@ class PlatformBridge {
     try {
       return await _methodChannel.invokeMethod<bool>(
             'openAppDetailsSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasExternalPhysicalKeyboard() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'hasExternalPhysicalKeyboard',
           ) ??
           false;
     } catch (_) {

@@ -390,6 +390,7 @@ class RemoteSessionController extends ChangeNotifier {
   double _capturedMouseRemainderY = 0;
   final _pendingMouseClicks = <int, Timer>{};
   bool get pointerCaptureActive => _pointerCaptureActive;
+  VoidCallback? onExternalPointerInteraction;
 
   bool _viewOnly = false;
   bool get viewOnly => _viewOnly;
@@ -2097,6 +2098,7 @@ class RemoteSessionController extends ChangeNotifier {
         break;
       case NativePointerButtonEvent(:final button, :final isDown):
         if (!_viewOnly) {
+          if (isDown) onExternalPointerInteraction?.call();
           engine.sendMouseButton(
             _sessionHandle,
             button: button,
@@ -2107,6 +2109,11 @@ class RemoteSessionController extends ChangeNotifier {
       case NativePointerWheelEvent(:final dx, :final dy):
         if (!_viewOnly) {
           engine.sendMouseWheel(_sessionHandle, dx: dx, dy: dy);
+        }
+        break;
+      case NativeTouchpadGestureEvent(:final gesture, :final delta):
+        if (!_viewOnly) {
+          _handleTouchpadGesture(gesture, delta);
         }
         break;
       case NativeGamepadEvent():
@@ -2145,7 +2152,7 @@ class RemoteSessionController extends ChangeNotifier {
             } else {
               _a11yHeldVks.remove(spec.vk);
             }
-            sendHardwareKey(spec, isDown, metaState: metaState);
+            sendKey(spec, isDown);
           }
         }
         break;
@@ -2333,61 +2340,38 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendTouch(_sessionHandle, seq: _touchSeq, contacts: contacts);
   }
 
-  final Set<int> _heldHardwareVks = <int>{};
-  final Map<int, WinKeySpec> _hardwareSubstitutedKeys = <int, WinKeySpec>{};
-
-  void sendHardwareKey(
-    WinKeySpec key,
-    bool isDown, {
-    int metaState = 0,
-  }) {
-    final resolved = _resolveHardwareKeySubstitution(
-      key,
-      isDown: isDown,
-      metaState: metaState,
-    );
-    if (isDown) {
-      _heldHardwareVks.add(resolved.vk);
-    } else {
-      _heldHardwareVks.remove(resolved.vk);
+  void _handleTouchpadGesture(String gesture, int delta) {
+    if (_viewOnly || _sessionHandle == null) return;
+    switch (gesture) {
+      case 'task_view':
+        sendCombo([WinKeys.lWin, WinKeys.tab]);
+        break;
+      case 'show_desktop':
+        sendCombo([WinKeys.lWin, WinKeys.byLabel['D']!]);
+        break;
+      case 'switch_app_next':
+        sendCombo([WinKeys.lAlt, WinKeys.tab]);
+        break;
+      case 'switch_app_prev':
+        sendCombo([WinKeys.lAlt, WinKeys.lShift, WinKeys.tab]);
+        break;
+      case 'desktop_left':
+        sendCombo([WinKeys.lCtrl, WinKeys.lWin, WinKeys.arrowLeft]);
+        break;
+      case 'desktop_right':
+        sendCombo([WinKeys.lCtrl, WinKeys.lWin, WinKeys.arrowRight]);
+        break;
+      case 'pinch_zoom':
+        if (delta != 0) {
+          sendKey(WinKeys.lCtrl, true);
+          engine.sendMouseWheel(_sessionHandle, dx: 0, dy: delta);
+          Future.delayed(
+            const Duration(milliseconds: 25),
+            () => sendKey(WinKeys.lCtrl, false),
+          );
+        }
+        break;
     }
-    sendKey(resolved, isDown);
-  }
-
-  WinKeySpec _resolveHardwareKeySubstitution(
-    WinKeySpec raw, {
-    required bool isDown,
-    int metaState = 0,
-  }) {
-    if (!isDown) {
-      return _hardwareSubstitutedKeys.remove(raw.vk) ?? raw;
-    }
-    final s = _settings;
-    WinKeySpec? substituted;
-    // Right Ctrl -> Win
-    if (s.keySubRightCtrlToWin && raw.vk == WinKeys.rCtrl.vk) {
-      substituted = WinKeys.lWin;
-    } else if (s.keySubRightAltToEsc && raw.vk == WinKeys.rAlt.vk) {
-      // Right Alt -> Esc
-      substituted = WinKeys.esc;
-    } else if (s.keySubAltCapsToTab && raw.vk == WinKeys.capsLock.vk) {
-      // Alt + Caps -> Alt + Tab
-      final altHeld =
-          _heldHardwareVks.contains(WinKeys.lAlt.vk) ||
-          _heldHardwareVks.contains(WinKeys.rAlt.vk) ||
-          _a11yHeldVks.contains(WinKeys.lAlt.vk) ||
-          _a11yHeldVks.contains(WinKeys.rAlt.vk) ||
-          (metaState & 0x02 /* META_ALT_ON */) != 0 ||
-          HardwareKeyboard.instance.isAltPressed;
-      if (altHeld) {
-        substituted = WinKeys.tab;
-      }
-    }
-    if (substituted != null) {
-      _hardwareSubstitutedKeys[raw.vk] = substituted;
-      return substituted;
-    }
-    return raw;
   }
 
   void sendKey(WinKeySpec key, bool isDown) {
@@ -2455,8 +2439,6 @@ class RemoteSessionController extends ChangeNotifier {
   void releaseHeldKeys() {
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
-    _heldHardwareVks.clear();
-    _hardwareSubstitutedKeys.clear();
     if (_sessionHandle != null) {
       engine.releaseHeldInput(_sessionHandle, includeKeys: true);
     }
@@ -2614,6 +2596,15 @@ class RemoteSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setPointerCaptureDesired(bool desired) async {
+    if (!Platform.isAndroid || _disposed || _sessionHandle == null) return;
+    final effective = desired && !_hostStatus.requiresSecureDesktopInput;
+    if (_pointerCaptureActive == effective) return;
+    final ok = await platformBridge.setPointerCapture(effective);
+    if (_disposed || _sessionHandle == null) return;
+    _setPointerCaptureActive(ok);
+  }
+
   Future<void> togglePointerCapture() async {
     final next = !_pointerCaptureActive;
     if (next && _hostStatus.requiresSecureDesktopInput) return;
@@ -2625,6 +2616,15 @@ class RemoteSessionController extends ChangeNotifier {
       return;
     }
     _setPointerCaptureActive(ok);
+  }
+
+  void setHostMuteEnabled(bool muted, {OsmiumSettings? nextSettings}) {
+    if (nextSettings != null) {
+      _settings = nextSettings;
+    }
+    if (_sessionHandle == null || isExtendedDisplay) return;
+    sendSystemAction(muted ? 8 : 9);
+    notifyListeners();
   }
 
   void _setPointerCaptureActive(bool active) {
@@ -2692,8 +2692,12 @@ class RemoteSessionController extends ChangeNotifier {
       sendSystemAction(6);
     }
     if (profile.audioMuted == true && !_audioMuted) toggleMute();
-    final speaker = profile.virtualSpeaker;
-    if (speaker != null && speaker != _virtualSpeaker) toggleVirtualSpeaker();
+    if (_settings.muteHostAudio && !_hostStatus.hostMuted) {
+      sendSystemAction(8);
+    } else {
+      final speaker = profile.virtualSpeaker;
+      if (speaker != null && speaker != _virtualSpeaker) toggleVirtualSpeaker();
+    }
     if (profile.micEnabled == true && !_micEnabled) {
       unawaited(toggleMicPassthrough());
     }

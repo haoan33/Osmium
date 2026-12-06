@@ -48,6 +48,7 @@ class HostSessionStatusDto {
     this.mouseMode = 0,
     this.virtualSpeakerActive = false,
     this.virtualMicActive = false,
+    this.hostMuted = false,
     this.screenLocked = false,
     this.secureDesktopActive = false,
     this.allowPrivacyScreen = false,
@@ -75,6 +76,7 @@ class HostSessionStatusDto {
   final int mouseMode;
   final bool virtualSpeakerActive;
   final bool virtualMicActive;
+  final bool hostMuted;
   final bool screenLocked;
   final bool secureDesktopActive;
   bool get requiresSecureDesktopInput => screenLocked || secureDesktopActive;
@@ -131,6 +133,8 @@ class HostSessionStatusDto {
       mouseMode: (json['mouseMode'] as num?)?.toInt() ?? 0,
       virtualSpeakerActive: json['virtualSpeakerActive'] == true,
       virtualMicActive: json['virtualMicActive'] == true,
+      hostMuted:
+          json['hostMuted'] == true || json['virtualSpeakerActive'] == true,
       screenLocked: json['screenLocked'] == true,
       secureDesktopActive: json['secureDesktopActive'] == true,
       allowPrivacyScreen: json['allowPrivacyScreen'] == true,

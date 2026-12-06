@@ -1760,50 +1760,6 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                               ],
                             ),
                           ),
-                          if (Platform.isAndroid) ...[
-                            const OsmiumSectionHeader('按键替代'),
-                            OsmiumSurfaceCard(
-                              child: Column(
-                                children: [
-                                  MiuixSwitchPreference(
-                                    title: '右 Ctrl 替代 Win 键',
-                                    summary: '解决系统拦截 Win 键无法弹出开始菜单或组合键',
-                                    startAction: const OsmiumPrefIcon(
-                                      Icons.window_rounded,
-                                    ),
-                                    value: s.keySubRightCtrlToWin,
-                                    onChanged: (v) => _update(
-                                      s.copyWith(keySubRightCtrlToWin: v),
-                                    ),
-                                  ),
-                                  const OsmiumCardDivider(),
-                                  MiuixSwitchPreference(
-                                    title: 'Alt + Caps 替代 Alt + Tab',
-                                    summary: '解决系统强行接管 Alt+Tab 切窗的问题',
-                                    startAction: const OsmiumPrefIcon(
-                                      Icons.tab_rounded,
-                                    ),
-                                    value: s.keySubAltCapsToTab,
-                                    onChanged: (v) => _update(
-                                      s.copyWith(keySubAltCapsToTab: v),
-                                    ),
-                                  ),
-                                  const OsmiumCardDivider(),
-                                  MiuixSwitchPreference(
-                                    title: '右 Alt 替代 Esc 键',
-                                    summary: '解决部分磁吸键盘 Esc 被系统当作返回键拦截',
-                                    startAction: const OsmiumPrefIcon(
-                                      Icons.keyboard_return_rounded,
-                                    ),
-                                    value: s.keySubRightAltToEsc,
-                                    onChanged: (v) => _update(
-                                      s.copyWith(keySubRightAltToEsc: v),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
                           const OsmiumSectionHeader('画面与性能'),
                           OsmiumSurfaceCard(
                             child: Column(

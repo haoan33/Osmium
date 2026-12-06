@@ -6,11 +6,14 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import io.flutter.plugin.common.EventChannel
 import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 class InputCaptureBridge : EventChannel.StreamHandler {
@@ -27,6 +30,29 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     private var lastRy: Int = 0
     private var lastLt: Int = 0
     private var lastRt: Int = 0
+
+    // Windows Precision Touchpad gesture state for Android captured SOURCE_TOUCHPAD events.
+    private var tpActive = false
+    private var tpDownTimeMs = 0L
+    private var tpMaxPointers = 0
+    private var tpMoved = false
+    private var tpPhysicalClickOccurred = false
+    private var tpDoubleTapCandidate = false
+    private var tpTapDragging = false
+    private var tpLastSingleTapUpMs = 0L
+    private var tpStartCentroidX = 0f
+    private var tpStartCentroidY = 0f
+    private var tpPrevCentroidX = 0f
+    private var tpPrevCentroidY = 0f
+    private var tpPrevPointerCount = 0
+    private var tpPrevSpan = 0f
+    private var tpScrollAccumX = 0f
+    private var tpScrollAccumY = 0f
+    private var tpPinchAccum = 0f
+    private var tpMultiSwipeTriggered = false
+    private var tpScaleX = 1f
+    private var tpScaleY = 1f
+    private var tpCachedDeviceId = -1
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         eventSink = events
@@ -102,6 +128,9 @@ class InputCaptureBridge : EventChannel.StreamHandler {
 
     fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
         val sink = eventSink ?: return false
+        if ((event.source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) {
+            return handleCapturedTouchpadEvent(event, sink)
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
                 var dx = event.x
@@ -149,7 +178,288 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         return true
     }
 
+    private fun updateTouchpadScale(deviceId: Int) {
+        if (deviceId == tpCachedDeviceId) return
+        tpCachedDeviceId = deviceId
+        val dev = InputDevice.getDevice(deviceId)
+        val rx = dev?.getMotionRange(MotionEvent.AXIS_X)
+        val ry = dev?.getMotionRange(MotionEvent.AXIS_Y)
+        // Prefer physical resolution (units/mm -> ~12 logical px per mm); fall back to range normalization.
+        val resX = rx?.resolution ?: 0f
+        val resY = ry?.resolution ?: 0f
+        if (resX > 0.5f && resY > 0.5f) {
+            tpScaleX = 12.5f / resX
+            tpScaleY = 12.5f / resY
+        } else {
+            val rangeX = rx?.range ?: 0f
+            val rangeY = ry?.range ?: 0f
+            val maxRange = max(rangeX, rangeY)
+            if (maxRange > 10f) {
+                val uniform = 1150f / maxRange
+                tpScaleX = uniform
+                tpScaleY = uniform
+            } else {
+                tpScaleX = 1f
+                tpScaleY = 1f
+            }
+        }
+    }
+
+    private fun computeCentroid(event: MotionEvent, excludeIndex: Int = -1): Pair<Float, Float> {
+        var sx = 0f
+        var sy = 0f
+        var count = 0
+        for (i in 0 until event.pointerCount) {
+            if (i == excludeIndex) continue
+            sx += event.getX(i) * tpScaleX
+            sy += event.getY(i) * tpScaleY
+            count++
+        }
+        return if (count > 0) (sx / count) to (sy / count) else 0f to 0f
+    }
+
+    private fun computeSpan(event: MotionEvent): Float {
+        if (event.pointerCount < 2) return 0f
+        val dx = (event.getX(0) - event.getX(1)) * tpScaleX
+        val dy = (event.getY(0) - event.getY(1)) * tpScaleY
+        return hypot(dx, dy)
+    }
+
+    private fun emitSyntheticClick(button: Int) {
+        postEvent(mapOf("kind" to "pointer_button", "button" to button, "isDown" to true))
+        mainHandler.postDelayed({
+            postEvent(mapOf("kind" to "pointer_button", "button" to button, "isDown" to false))
+        }, 32L)
+    }
+
+    private fun emitTouchpadGesture(gesture: String, delta: Int = 0) {
+        postEvent(
+            mapOf(
+                "kind" to "touchpad_gesture",
+                "gesture" to gesture,
+                "delta" to delta
+            )
+        )
+    }
+
+    private fun handleCapturedTouchpadEvent(event: MotionEvent, sink: EventChannel.EventSink): Boolean {
+        updateTouchpadScale(event.deviceId)
+        val action = event.actionMasked
+        val now = SystemClock.uptimeMillis()
+
+        // Physical clickpad buttons always pass through directly.
+        if (event.buttonState != 0 || action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE) {
+            val effectiveButtons = when (action) {
+                MotionEvent.ACTION_BUTTON_PRESS -> event.buttonState or event.actionButton
+                MotionEvent.ACTION_BUTTON_RELEASE -> event.buttonState and event.actionButton.inv()
+                else -> event.buttonState
+            }
+            if (effectiveButtons != 0) {
+                tpPhysicalClickOccurred = true
+            }
+            emitButtonDiff(effectiveButtons)
+        }
+
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                val (cx, cy) = computeCentroid(event)
+                tpActive = true
+                tpDownTimeMs = now
+                tpMaxPointers = 1
+                tpMoved = false
+                tpPhysicalClickOccurred = event.buttonState != 0
+                tpMultiSwipeTriggered = false
+                tpScrollAccumX = 0f
+                tpScrollAccumY = 0f
+                tpPinchAccum = 0f
+                tpPrevSpan = 0f
+                tpStartCentroidX = cx
+                tpStartCentroidY = cy
+                tpPrevCentroidX = cx
+                tpPrevCentroidY = cy
+                tpPrevPointerCount = 1
+                // Second touch landing quickly after a single tap enables Windows tap-and-drag.
+                tpDoubleTapCandidate = (now - tpLastSingleTapUpMs) in 1L..270L && !tpPhysicalClickOccurred
+                tpTapDragging = false
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val count = event.pointerCount
+                if (count > tpMaxPointers) tpMaxPointers = count
+                if (tpTapDragging) {
+                    tpTapDragging = false
+                    postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
+                }
+                tpDoubleTapCandidate = false
+                val (cx, cy) = computeCentroid(event)
+                tpStartCentroidX = cx
+                tpStartCentroidY = cy
+                tpPrevCentroidX = cx
+                tpPrevCentroidY = cy
+                tpPrevPointerCount = count
+                tpPrevSpan = if (count == 2) computeSpan(event) else 0f
+                tpScrollAccumX = 0f
+                tpScrollAccumY = 0f
+                tpPinchAccum = 0f
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (!tpActive) return true
+                val count = event.pointerCount
+                if (count > tpMaxPointers) tpMaxPointers = count
+                val (cx, cy) = computeCentroid(event)
+
+                if (count != tpPrevPointerCount) {
+                    tpPrevCentroidX = cx
+                    tpPrevCentroidY = cy
+                    tpPrevPointerCount = count
+                    tpPrevSpan = if (count == 2) computeSpan(event) else 0f
+                    return true
+                }
+
+                val dx = cx - tpPrevCentroidX
+                val dy = cy - tpPrevCentroidY
+                val totalDx = cx - tpStartCentroidX
+                val totalDy = cy - tpStartCentroidY
+                val totalDist = hypot(totalDx, totalDy)
+
+                if (totalDist > 16f) {
+                    tpMoved = true
+                }
+
+                when (count) {
+                    1 -> {
+                        // Windows classic double-tap-and-drag: hold left button once movement starts on 2nd tap.
+                        if (tpDoubleTapCandidate && !tpTapDragging && totalDist > 14f) {
+                            tpTapDragging = true
+                            tpDoubleTapCandidate = false
+                            postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to true))
+                        }
+                        if (abs(dx) > 0.05f || abs(dy) > 0.05f) {
+                            // Subtle precision curve: pixel-accurate for tiny movements, crisp for wide swipes.
+                            val speed = hypot(dx, dy)
+                            val accel = when {
+                                speed < 2.5f -> 0.85f
+                                speed < 14f -> 1.15f
+                                else -> 1.45f
+                            }
+                            sink.success(
+                                mapOf(
+                                    "kind" to "pointer_delta",
+                                    "dx" to (dx * accel).toDouble(),
+                                    "dy" to (dy * accel).toDouble()
+                                )
+                            )
+                        }
+                    }
+
+                    2 -> {
+                        val span = computeSpan(event)
+                        val spanDelta = if (tpPrevSpan > 0f) span - tpPrevSpan else 0f
+                        tpPrevSpan = span
+
+                        // Detect pinch-to-zoom vs two-finger scroll.
+                        val centroidDelta = hypot(dx, dy)
+                        if (abs(spanDelta) > 2.2f && abs(spanDelta) > centroidDelta * 1.15f) {
+                            tpPinchAccum += spanDelta
+                            if (abs(tpPinchAccum) >= 24f) {
+                                val step = if (tpPinchAccum > 0f) 120 else -120
+                                tpPinchAccum = 0f
+                                emitTouchpadGesture("pinch_zoom", step)
+                            }
+                        } else if (tpMoved) {
+                            // Natural two-finger scrolling (smooth high-resolution deltas).
+                            tpScrollAccumX += dx
+                            tpScrollAccumY += dy
+                            val wheelY = (tpScrollAccumY * 2.2f).roundToInt()
+                            val wheelX = (-tpScrollAccumX * 2.0f).roundToInt()
+                            if (abs(wheelY) >= 8 || abs(wheelX) >= 8) {
+                                sink.success(
+                                    mapOf(
+                                        "kind" to "pointer_wheel",
+                                        "dx" to if (abs(wheelX) >= 8) wheelX else 0,
+                                        "dy" to if (abs(wheelY) >= 8) wheelY else 0
+                                    )
+                                )
+                                if (abs(wheelY) >= 8) tpScrollAccumY = 0f
+                                if (abs(wheelX) >= 8) tpScrollAccumX = 0f
+                            }
+                        }
+                    }
+
+                    3, 4 -> {
+                        if (!tpMultiSwipeTriggered && totalDist >= 95f) {
+                            tpMultiSwipeTriggered = true
+                            val horizontal = abs(totalDx) > abs(totalDy)
+                            if (count == 3) {
+                                when {
+                                    !horizontal && totalDy < 0f -> emitTouchpadGesture("task_view")
+                                    !horizontal && totalDy > 0f -> emitTouchpadGesture("show_desktop")
+                                    horizontal && totalDx > 0f -> emitTouchpadGesture("switch_app_next")
+                                    horizontal && totalDx < 0f -> emitTouchpadGesture("switch_app_prev")
+                                }
+                            } else {
+                                if (horizontal) {
+                                    emitTouchpadGesture(if (totalDx > 0f) "desktop_right" else "desktop_left")
+                                } else {
+                                    emitTouchpadGesture(if (totalDy < 0f) "task_view" else "show_desktop")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                tpPrevCentroidX = cx
+                tpPrevCentroidY = cy
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                val remaining = event.pointerCount - 1
+                val (cx, cy) = computeCentroid(event, excludeIndex = event.actionIndex)
+                tpPrevCentroidX = cx
+                tpPrevCentroidY = cy
+                tpPrevPointerCount = remaining
+                tpPrevSpan = 0f
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val elapsed = now - tpDownTimeMs
+                if (tpTapDragging) {
+                    tpTapDragging = false
+                    postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
+                } else if (action == MotionEvent.ACTION_UP && !tpMoved && !tpPhysicalClickOccurred && !tpMultiSwipeTriggered) {
+                    when (tpMaxPointers) {
+                        1 -> if (elapsed <= 230L) {
+                            emitSyntheticClick(1)
+                            tpLastSingleTapUpMs = if (tpDoubleTapCandidate) 0L else now
+                        }
+                        2 -> if (elapsed <= 280L) {
+                            emitSyntheticClick(3)
+                            tpLastSingleTapUpMs = 0L
+                        }
+                        3 -> if (elapsed <= 300L) {
+                            emitSyntheticClick(2)
+                            tpLastSingleTapUpMs = 0L
+                        }
+                    }
+                }
+                tpActive = false
+                tpDoubleTapCandidate = false
+                tpMultiSwipeTriggered = false
+                tpPrevPointerCount = 0
+                tpPrevSpan = 0f
+            }
+        }
+        return true
+    }
+
     fun releaseCapturedMouseButtons() {
+        if (tpTapDragging) {
+            tpTapDragging = false
+            postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
+        }
+        tpActive = false
+        tpDoubleTapCandidate = false
         emitButtonDiff(0)
     }
 

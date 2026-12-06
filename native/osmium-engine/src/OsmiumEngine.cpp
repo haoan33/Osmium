@@ -40,11 +40,14 @@ extern "C" {
 #include <map>
 #include <memory>
 #include <mutex>
+#include <endpointvolume.h>
+#include <mmdeviceapi.h>
 #include <objbase.h>
 #include <sstream>
 #include <thread>
 #include <timeapi.h>
 #include <vector>
+#include <wrl/client.h>
 
 #pragma comment(lib, "winmm.lib")
 
@@ -52,6 +55,52 @@ using namespace osmium;
 
 namespace
 {
+    bool SetDefaultRenderEndpointMute(bool mute, bool* outPrevMuted = nullptr)
+    {
+        HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool needUninit = SUCCEEDED(hrCo);
+        if (FAILED(hrCo) && hrCo != RPC_E_CHANGED_MODE)
+        {
+            return false;
+        }
+        bool ok = false;
+        {
+            Microsoft::WRL::ComPtr<IMMDeviceEnumerator> enumerator;
+            if (SUCCEEDED(CoCreateInstance(
+                    __uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                    __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(enumerator.GetAddressOf()))))
+            {
+                Microsoft::WRL::ComPtr<IMMDevice> device;
+                if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eConsole, device.GetAddressOf())) && device)
+                {
+                    Microsoft::WRL::ComPtr<IAudioEndpointVolume> volume;
+                    if (SUCCEEDED(device->Activate(
+                            __uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                            reinterpret_cast<void**>(volume.GetAddressOf()))) && volume)
+                    {
+                        if (outPrevMuted)
+                        {
+                            BOOL prev = FALSE;
+                            if (SUCCEEDED(volume->GetMute(&prev)))
+                            {
+                                *outPrevMuted = (prev != FALSE);
+                            }
+                        }
+                        if (SUCCEEDED(volume->SetMute(mute ? TRUE : FALSE, nullptr)))
+                        {
+                            ok = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (needUninit)
+        {
+            CoUninitialize();
+        }
+        return ok;
+    }
+
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
@@ -327,6 +376,10 @@ namespace
         bool virtualMouseRequested = false;
         bool virtualSpeakerRequested = false;
         bool virtualMicRequested = false;
+        bool hostMuteActive = false;
+        bool hostMuteViaVirtualSpeaker = false;
+        std::atomic<bool> hostEndpointMuted{false};
+        bool hostEndpointPrevMuted = false;
         std::string lastActionMsg;
         uint32_t lastActionSeq = 0;
         std::string fatalEndReason;
@@ -512,6 +565,7 @@ namespace
             << ",\"smartFullscreenEngaged\":" << (smartEng ? "true" : "false")
             << ",\"virtualSpeakerActive\":" << (vSpk ? "true" : "false")
             << ",\"virtualMicActive\":" << (vMic ? "true" : "false")
+            << ",\"hostMuted\":" << ((vSpk || ctx->hostEndpointMuted) ? "true" : "false")
             << ",\"screenLocked\":" << (locked ? "true" : "false")
             << ",\"secureDesktopActive\":" << (secureDesktop ? "true" : "false")
             << ",\"hasUsbIpDriver\":" << (hasUsb ? "true" : "false")
@@ -1072,6 +1126,74 @@ namespace
                 ctx->lastActionMsg = std::move(result);
                 ctx->statusDirty.store(true);
             }
+            else if (action == static_cast<int32_t>(proto::SystemActionId::EnableHostMute) ||
+                action == static_cast<int32_t>(proto::SystemActionId::DisableHostMute))
+            {
+                const bool enableMute = (action == static_cast<int32_t>(proto::SystemActionId::EnableHostMute));
+                if (enableMute)
+                {
+                    bool muted = false;
+                    bool viaVSpk = false;
+                    if (ctx->virtualUsb.IsVirtualSpeakerActive())
+                    {
+                        muted = true;
+                        viaVSpk = true;
+                    }
+                    else if (UsbIpVirtualDevices::IsDriverAvailable() &&
+                             ctx->virtualUsb.SetVirtualSpeakerEnabled(true))
+                    {
+                        muted = true;
+                        viaVSpk = true;
+                    }
+                    else
+                    {
+                        bool prevMuted = false;
+                        if (SetDefaultRenderEndpointMute(true, &prevMuted))
+                        {
+                            muted = true;
+                            std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            if (!ctx->hostEndpointMuted)
+                            {
+                                ctx->hostEndpointPrevMuted = prevMuted;
+                            }
+                            ctx->hostEndpointMuted = true;
+                        }
+                    }
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    ctx->hostMuteActive = muted;
+                    ctx->hostMuteViaVirtualSpeaker = viaVSpk;
+                    ctx->lastActionMsg = muted ? "HOST_MUTE_ENABLED" : "HOST_MUTE_FAILED";
+                    ++ctx->lastActionSeq;
+                    NotifyHostStatusDirty(ctx);
+                }
+                else
+                {
+                    bool restoreEndpoint = false;
+                    bool prevMuted = false;
+                    bool disableVSpk = false;
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                        restoreEndpoint = ctx->hostEndpointMuted;
+                        prevMuted = ctx->hostEndpointPrevMuted;
+                        disableVSpk = ctx->hostMuteViaVirtualSpeaker || ctx->virtualUsb.IsVirtualSpeakerActive();
+                        ctx->hostEndpointMuted = false;
+                        ctx->hostMuteActive = false;
+                        ctx->hostMuteViaVirtualSpeaker = false;
+                    }
+                    if (disableVSpk)
+                    {
+                        ctx->virtualUsb.SetVirtualSpeakerEnabled(false);
+                    }
+                    if (restoreEndpoint)
+                    {
+                        SetDefaultRenderEndpointMute(prevMuted);
+                    }
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    ctx->lastActionMsg = "HOST_MUTE_DISABLED";
+                    ++ctx->lastActionSeq;
+                    NotifyHostStatusDirty(ctx);
+                }
+            }
             else if (action == static_cast<int32_t>(proto::SystemActionId::SendCtrlAltDel))
             {
                 bool ok = ctx->systemAgent.SendCtrlAltDel();
@@ -1147,6 +1269,22 @@ namespace
             }
         }
         ctx->privacyScreen.Hide();
+        {
+            bool restoreEndpoint = false;
+            bool prevMuted = false;
+            {
+                std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                restoreEndpoint = ctx->hostEndpointMuted;
+                prevMuted = ctx->hostEndpointPrevMuted;
+                ctx->hostEndpointMuted = false;
+                ctx->hostMuteActive = false;
+                ctx->hostMuteViaVirtualSpeaker = false;
+            }
+            if (restoreEndpoint)
+            {
+                SetDefaultRenderEndpointMute(prevMuted);
+            }
+        }
     }
 
     struct FecFramePlan

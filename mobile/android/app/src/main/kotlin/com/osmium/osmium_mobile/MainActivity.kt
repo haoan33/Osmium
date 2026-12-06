@@ -336,6 +336,9 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
+                "hasExternalPhysicalKeyboard" -> {
+                    result.success(ExternalKeyboardBridge.hasExternalPhysicalKeyboard(this))
+                }
                 else -> result.notImplemented()
             }
         }

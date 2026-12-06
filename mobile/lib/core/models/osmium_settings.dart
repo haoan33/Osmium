@@ -102,9 +102,8 @@ class OsmiumSettings {
     this.enableRemoteChat = true,
     this.keyboardOpacity = 0.78,
     this.displayMode = DisplayMode.fit,
-    this.keySubRightCtrlToWin = false,
-    this.keySubAltCapsToTab = false,
-    this.keySubRightAltToEsc = false,
+    this.autoHideSessionRail = true,
+    this.muteHostAudio = false,
   });
 
   final ControlMode controlMode;
@@ -240,9 +239,8 @@ class OsmiumSettings {
 
   /// Picture placement used by the session surface (#9).
   final DisplayMode displayMode;
-  final bool keySubRightCtrlToWin;
-  final bool keySubAltCapsToTab;
-  final bool keySubRightAltToEsc;
+  final bool autoHideSessionRail;
+  final bool muteHostAudio;
 
   OsmiumSettings copyWith({
     ControlMode? controlMode,
@@ -283,9 +281,8 @@ class OsmiumSettings {
     bool? enableRemoteChat,
     double? keyboardOpacity,
     DisplayMode? displayMode,
-    bool? keySubRightCtrlToWin,
-    bool? keySubAltCapsToTab,
-    bool? keySubRightAltToEsc,
+    bool? autoHideSessionRail,
+    bool? muteHostAudio,
   }) {
     final resolvedMode = displayResolutionMode ??
         (matchClientResolution != null
@@ -336,10 +333,8 @@ class OsmiumSettings {
       enableRemoteChat: enableRemoteChat ?? this.enableRemoteChat,
       keyboardOpacity: keyboardOpacity ?? this.keyboardOpacity,
       displayMode: displayMode ?? this.displayMode,
-      keySubRightCtrlToWin:
-          keySubRightCtrlToWin ?? this.keySubRightCtrlToWin,
-      keySubAltCapsToTab: keySubAltCapsToTab ?? this.keySubAltCapsToTab,
-      keySubRightAltToEsc: keySubRightAltToEsc ?? this.keySubRightAltToEsc,
+      autoHideSessionRail: autoHideSessionRail ?? this.autoHideSessionRail,
+      muteHostAudio: muteHostAudio ?? this.muteHostAudio,
     );
   }
 
@@ -382,9 +377,8 @@ class OsmiumSettings {
     'enableRemoteChat': enableRemoteChat,
     'keyboardOpacity': keyboardOpacity,
     'displayMode': displayMode.index,
-    'keySubRightCtrlToWin': keySubRightCtrlToWin,
-    'keySubAltCapsToTab': keySubAltCapsToTab,
-    'keySubRightAltToEsc': keySubRightAltToEsc,
+    'autoHideSessionRail': autoHideSessionRail,
+    'muteHostAudio': muteHostAudio,
   };
 
   factory OsmiumSettings.fromJson(Map<String, dynamic> json) {
@@ -468,9 +462,8 @@ class OsmiumSettings {
       enableRemoteChat: json['enableRemoteChat'] != false,
       keyboardOpacity: (json['keyboardOpacity'] as num?)?.toDouble() ?? 0.78,
       displayMode: enumAt(DisplayMode.values, json['displayMode'], DisplayMode.fit),
-      keySubRightCtrlToWin: json['keySubRightCtrlToWin'] == true,
-      keySubAltCapsToTab: json['keySubAltCapsToTab'] == true,
-      keySubRightAltToEsc: json['keySubRightAltToEsc'] == true,
+      autoHideSessionRail: json['autoHideSessionRail'] != false,
+      muteHostAudio: json['muteHostAudio'] == true,
     );
   }
 }

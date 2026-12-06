@@ -658,21 +658,24 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             onChanged: (v) => unawaited(_onToggleA11yKeyboard(v)),
           ),
         _ToggleRow(
-          label: '外接鼠标捕获',
-          value: ctrl.pointerCaptureActive,
-          onChanged: (_) => ctrl.togglePointerCapture(),
+          label: '侧边栏自动隐藏',
+          value: s.autoHideSessionRail,
+          onChanged: (v) {
+            final next = s.copyWith(autoHideSessionRail: v);
+            widget.onSettingsChanged(next);
+            ctrl.applySettings(next);
+          },
         ),
-        if (ctrl.pointerCaptureActive)
-          _SliderRow(
-            label: '外接鼠标灵敏度',
-            valueText: '${s.capturedMouseSensitivity.toStringAsFixed(2)}x',
-            value: s.capturedMouseSensitivity,
-            min: 0.4,
-            max: 2.5,
-            onChanged: (v) => widget.onSettingsChanged(
-              s.copyWith(capturedMouseSensitivity: v),
-            ),
+        _SliderRow(
+          label: '外接鼠标灵敏度',
+          valueText: '${s.capturedMouseSensitivity.toStringAsFixed(2)}x',
+          value: s.capturedMouseSensitivity,
+          min: 0.4,
+          max: 2.5,
+          onChanged: (v) => widget.onSettingsChanged(
+            s.copyWith(capturedMouseSensitivity: v),
           ),
+        ),
         Padding(
           padding: const EdgeInsets.only(top: 4, bottom: 8),
           child: Row(
@@ -701,35 +704,6 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             ],
           ),
         ),
-        if (Platform.isAndroid) ...[
-          _ToggleRow(
-            label: '右 Ctrl 替代 Win 键',
-            value: s.keySubRightCtrlToWin,
-            onChanged: (v) {
-              final next = s.copyWith(keySubRightCtrlToWin: v);
-              widget.onSettingsChanged(next);
-              ctrl.applySettings(next);
-            },
-          ),
-          _ToggleRow(
-            label: 'Alt + Caps 替代 Alt + Tab',
-            value: s.keySubAltCapsToTab,
-            onChanged: (v) {
-              final next = s.copyWith(keySubAltCapsToTab: v);
-              widget.onSettingsChanged(next);
-              ctrl.applySettings(next);
-            },
-          ),
-          _ToggleRow(
-            label: '右 Alt 替代 Esc 键',
-            value: s.keySubRightAltToEsc,
-            onChanged: (v) {
-              final next = s.copyWith(keySubRightAltToEsc: v);
-              widget.onSettingsChanged(next);
-              ctrl.applySettings(next);
-            },
-          ),
-        ],
       ],
     );
   }
@@ -1123,7 +1097,9 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
   }
 
   Widget _buildSystemGroup() {
+    final s = widget.settings;
     final ctrl = widget.controller;
+    final hostMuteActive = s.muteHostAudio || ctrl.hostStatus.hostMuted;
 
     Widget action(
       IconData icon,
@@ -1145,21 +1121,46 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
       widget.onClose();
     }
 
+    void toggleHostMute() {
+      final nextMuted = !hostMuteActive;
+      final next = s.copyWith(muteHostAudio: nextMuted);
+      widget.onSettingsChanged(next);
+      ctrl.setHostMuteEnabled(nextMuted, nextSettings: next);
+    }
+
     return _Group(
       padding: const EdgeInsets.all(8),
       children: [
-        if (ctrl.hostStatus.allowPrivacyScreen) ...[
-          _QuickTile(
-            icon: Icons.privacy_tip_outlined,
-            label: '隐私屏',
-            compact: true,
-            active: ctrl.hostStatus.privacyScreenActive,
-            onTap: ctrl.canTogglePrivacyScreen
-                ? ctrl.togglePrivacyScreen
-                : null,
-          ),
-          const SizedBox(height: 8),
-        ],
+        Row(
+          children: [
+            if (ctrl.hostStatus.allowPrivacyScreen) ...[
+              Expanded(
+                child: _QuickTile(
+                  icon: Icons.privacy_tip_outlined,
+                  label: '隐私屏',
+                  compact: true,
+                  active: ctrl.hostStatus.privacyScreenActive,
+                  onTap: ctrl.canTogglePrivacyScreen
+                      ? ctrl.togglePrivacyScreen
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: _QuickTile(
+                icon: hostMuteActive
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_outlined,
+                label: '被控端静音',
+                compact: true,
+                active: hostMuteActive,
+                onTap: toggleHostMute,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         Row(
           children: [
             action(

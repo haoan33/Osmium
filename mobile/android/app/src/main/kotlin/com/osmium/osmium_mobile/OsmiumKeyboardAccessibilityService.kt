@@ -5,7 +5,10 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.InputDevice
@@ -30,6 +33,10 @@ object ExternalKeyboardBridge {
         val eventTimeMs: Long
     )
 
+    private const val REPEAT_INITIAL_DELAY_MS = 420L
+    private const val REPEAT_INTERVAL_MS = 35L
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceConnected = AtomicBoolean(false)
     private val activityResumed = AtomicBoolean(false)
     private val activityWindowFocused = AtomicBoolean(false)
@@ -37,11 +44,14 @@ object ExternalKeyboardBridge {
     private val sessionInterceptActive = AtomicBoolean(false)
     private val a11yInterceptedCount = AtomicLong(0)
     private val activityFallbackCount = AtomicLong(0)
+    private val repeatGeneration = AtomicLong(0)
 
     private val lock = Any()
     private var inputBridge: InputCaptureBridge? = null
     private var lastInterceptedSummary: String = ""
     private val heldKeys = HashSet<Long>()
+    private var activeRepeatToken: Long = 0L
+    private var activeRepeatRunnable: Runnable? = null
     // Tracks recently intercepted (keyCode, scanCode, action -> InterceptRecord)
     // so MainActivity.dispatchKeyEvent drops any ROM-leaked duplicate before Flutter sees it.
     private val recentIntercepted = HashMap<Long, InterceptRecord>()
@@ -49,6 +59,41 @@ object ExternalKeyboardBridge {
     fun attachInputBridge(bridge: InputCaptureBridge?) {
         synchronized(lock) {
             inputBridge = bridge
+        }
+    }
+
+    fun hasExternalPhysicalKeyboard(context: Context): Boolean {
+        try {
+            for (id in InputDevice.getDeviceIds()) {
+                val device = InputDevice.getDevice(id) ?: continue
+                if (device.isVirtual) continue
+                val src = device.sources
+                if ((src and InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) continue
+                if (device.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                    return true
+                }
+                val hasCoreKeys = try {
+                    device.hasKeys(
+                        KeyEvent.KEYCODE_A,
+                        KeyEvent.KEYCODE_Z,
+                        KeyEvent.KEYCODE_SPACE,
+                        KeyEvent.KEYCODE_ENTER
+                    ).all { it }
+                } catch (_: Exception) {
+                    false
+                }
+                if (hasCoreKeys) {
+                    return true
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return try {
+            val cfg = context.resources.configuration
+            cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO &&
+                cfg.keyboard == Configuration.KEYBOARD_QWERTY
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -330,8 +375,21 @@ object ExternalKeyboardBridge {
         synchronized(lock) {
             if (isDown) {
                 heldKeys.add(token)
+                if (event.repeatCount > 0) {
+                    // OS/hardware delivered a native repeat; cancel synthetic repeat to avoid duplicates.
+                    cancelKeyRepeatLocked()
+                } else if (fromAccessibility) {
+                    if (isRepeatableKey(keyCode, scanCode)) {
+                        startKeyRepeatLocked(token, keyCode, scanCode, event.metaState)
+                    } else if (!isModifierKey(keyCode, scanCode)) {
+                        cancelKeyRepeatLocked()
+                    }
+                }
             } else {
                 heldKeys.remove(token)
+                if (token == activeRepeatToken) {
+                    cancelKeyRepeatLocked()
+                }
             }
             if (isDown && event.repeatCount == 0) {
                 val via = if (fromAccessibility) "a11y" else "activity"
@@ -351,10 +409,121 @@ object ExternalKeyboardBridge {
         return true
     }
 
+    private fun cancelKeyRepeatLocked() {
+        repeatGeneration.incrementAndGet()
+        activeRepeatRunnable?.let { mainHandler.removeCallbacks(it) }
+        activeRepeatRunnable = null
+        activeRepeatToken = 0L
+    }
+
+    private fun startKeyRepeatLocked(
+        token: Long,
+        keyCode: Int,
+        scanCode: Int,
+        metaState: Int
+    ) {
+        cancelKeyRepeatLocked()
+        val gen = repeatGeneration.get()
+        activeRepeatToken = token
+        val runnable = object : Runnable {
+            override fun run() {
+                if (repeatGeneration.get() != gen || !shouldInterceptNow()) {
+                    synchronized(lock) {
+                        if (repeatGeneration.get() == gen) {
+                            cancelKeyRepeatLocked()
+                        }
+                    }
+                    return
+                }
+                val bridge: InputCaptureBridge?
+                val stillHeld: Boolean
+                synchronized(lock) {
+                    stillHeld = repeatGeneration.get() == gen && heldKeys.contains(token)
+                    bridge = if (stillHeld) inputBridge else null
+                }
+                if (!stillHeld || bridge == null) return
+                bridge.emitAccessibilityKey(
+                    keyCode = keyCode,
+                    scanCode = scanCode,
+                    isDown = true,
+                    isRepeat = true,
+                    metaState = metaState
+                )
+                if (repeatGeneration.get() == gen) {
+                    mainHandler.postDelayed(this, REPEAT_INTERVAL_MS)
+                }
+            }
+        }
+        activeRepeatRunnable = runnable
+        mainHandler.postDelayed(runnable, REPEAT_INITIAL_DELAY_MS)
+    }
+
+    private fun isModifierKey(keyCode: Int, scanCode: Int): Boolean {
+        return when (scanCode) {
+            29, 42, 54, 56, 97, 100, 125, 126 -> true
+            else -> when (keyCode) {
+                KeyEvent.KEYCODE_SHIFT_LEFT,
+                KeyEvent.KEYCODE_SHIFT_RIGHT,
+                KeyEvent.KEYCODE_CTRL_LEFT,
+                KeyEvent.KEYCODE_CTRL_RIGHT,
+                KeyEvent.KEYCODE_ALT_LEFT,
+                KeyEvent.KEYCODE_ALT_RIGHT,
+                KeyEvent.KEYCODE_META_LEFT,
+                KeyEvent.KEYCODE_META_RIGHT -> true
+                else -> false
+            }
+        }
+    }
+
+    private fun isRepeatableKey(keyCode: Int, scanCode: Int): Boolean {
+        if (isModifierKey(keyCode, scanCode)) return false
+        when (scanCode) {
+            1, 58, 127, 139, 158, 172, 217, 368, 580 -> return false
+            in 59..68, 87, 88 -> return false // F1..F12
+        }
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_MOVE_HOME,
+            KeyEvent.KEYCODE_MOVE_END,
+            in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9,
+            in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z,
+            KeyEvent.KEYCODE_GRAVE,
+            KeyEvent.KEYCODE_MINUS,
+            KeyEvent.KEYCODE_EQUALS,
+            KeyEvent.KEYCODE_LEFT_BRACKET,
+            KeyEvent.KEYCODE_RIGHT_BRACKET,
+            KeyEvent.KEYCODE_BACKSLASH,
+            KeyEvent.KEYCODE_SEMICOLON,
+            KeyEvent.KEYCODE_APOSTROPHE,
+            KeyEvent.KEYCODE_COMMA,
+            KeyEvent.KEYCODE_PERIOD,
+            KeyEvent.KEYCODE_SLASH,
+            in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9,
+            KeyEvent.KEYCODE_NUMPAD_DOT,
+            KeyEvent.KEYCODE_NUMPAD_DIVIDE,
+            KeyEvent.KEYCODE_NUMPAD_MULTIPLY,
+            KeyEvent.KEYCODE_NUMPAD_SUBTRACT,
+            KeyEvent.KEYCODE_NUMPAD_ADD -> true
+            else -> false
+        }
+    }
+
     fun releaseAllHeldKeys() {
         val hadHeld: Boolean
         val bridge: InputCaptureBridge?
         synchronized(lock) {
+            cancelKeyRepeatLocked()
             hadHeld = heldKeys.isNotEmpty()
             heldKeys.clear()
             bridge = inputBridge
