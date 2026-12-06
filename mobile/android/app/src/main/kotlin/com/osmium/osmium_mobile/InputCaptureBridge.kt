@@ -32,6 +32,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         private const val PINCH_STEP_SPAN = 18f
         private const val MULTI_SWIPE_LIVE_DIST = 56f
         private const val MULTI_SWIPE_LIFT_DIST = 32f
+        private const val APP_SWITCH_STEP_X = 95f
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -77,6 +78,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     private var tpMultiDeltaX = 0f
     private var tpMultiDeltaY = 0f
     private var tpMultiSwipeTriggered = false
+    private var tpAppSwitchActive = false
+    private var tpAppSwitchAccumX = 0f
     private var tpScaleX = 1f
     private var tpScaleY = 1f
     private var tpCachedDeviceId = -1
@@ -338,16 +341,31 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         )
     }
 
-    private fun triggerMultiFingerSwipe(fingers: Int, dx: Float, dy: Float) {
+    private fun triggerMultiFingerSwipe(fingers: Int, dx: Float, dy: Float, liveHold: Boolean) {
         tpMultiSwipeTriggered = true
         val horizontal = abs(dx) > abs(dy)
-        val gesture = if (fingers == 3) {
-            when {
-                !horizontal && dy < 0f -> "task_view"
-                !horizontal && dy > 0f -> "show_desktop"
-                horizontal && dx > 0f -> "switch_app_next"
-                else -> "switch_app_prev"
+        if (fingers == 3 && horizontal) {
+            val dir = if (dx > 0f) 1 else -1
+            if (liveHold) {
+                tpAppSwitchActive = true
+                tpAppSwitchAccumX = 0f
+                Log.d(
+                    TAG,
+                    "multi-swipe fingers=3 dx=${dx.roundToInt()} dy=${dy.roundToInt()} -> switch_app_start($dir)"
+                )
+                emitTouchpadGesture("switch_app_start", dir)
+            } else {
+                val gesture = if (dir > 0) "switch_app_next" else "switch_app_prev"
+                Log.d(
+                    TAG,
+                    "multi-swipe fingers=3 dx=${dx.roundToInt()} dy=${dy.roundToInt()} -> $gesture"
+                )
+                emitTouchpadGesture(gesture)
             }
+            return
+        }
+        val gesture = if (fingers == 3) {
+            if (dy < 0f) "task_view" else "show_desktop"
         } else {
             if (horizontal) {
                 if (dx > 0f) "desktop_right" else "desktop_left"
@@ -403,6 +421,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpMultiDeltaX = 0f
                 tpMultiDeltaY = 0f
                 tpMultiSwipeTriggered = false
+                tpAppSwitchActive = false
+                tpAppSwitchAccumX = 0f
                 tpStartCentroidX = cx
                 tpStartCentroidY = cy
                 tpPrevCentroidX = cx
@@ -607,7 +627,22 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                             tpMoved = true
                         }
                         if (!tpMultiSwipeTriggered && multiDist >= MULTI_SWIPE_LIVE_DIST) {
-                            triggerMultiFingerSwipe(tpMultiFingerCount, tpMultiDeltaX, tpMultiDeltaY)
+                            triggerMultiFingerSwipe(
+                                tpMultiFingerCount,
+                                tpMultiDeltaX,
+                                tpMultiDeltaY,
+                                liveHold = true
+                            )
+                        } else if (tpAppSwitchActive) {
+                            tpAppSwitchAccumX += dx
+                            while (tpAppSwitchAccumX >= APP_SWITCH_STEP_X) {
+                                tpAppSwitchAccumX -= APP_SWITCH_STEP_X
+                                emitTouchpadGesture("switch_app_step", 1)
+                            }
+                            while (tpAppSwitchAccumX <= -APP_SWITCH_STEP_X) {
+                                tpAppSwitchAccumX += APP_SWITCH_STEP_X
+                                emitTouchpadGesture("switch_app_step", -1)
+                            }
                         }
                     }
                 }
@@ -627,7 +662,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     remaining < 3 &&
                     hypot(tpMultiDeltaX, tpMultiDeltaY) >= MULTI_SWIPE_LIFT_DIST
                 ) {
-                    triggerMultiFingerSwipe(tpMultiFingerCount, tpMultiDeltaX, tpMultiDeltaY)
+                    triggerMultiFingerSwipe(
+                        tpMultiFingerCount,
+                        tpMultiDeltaX,
+                        tpMultiDeltaY,
+                        liveHold = true
+                    )
                 }
                 val (cx, cy) = computeCentroid(event, excludeIndex = event.actionIndex)
                 tpPrevCentroidX = cx
@@ -640,6 +680,11 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 val elapsed = now - tpDownTimeMs
                 if (tpTwoFingerMode == TP_TWO_PINCH) {
                     emitTouchpadGesture("pinch_zoom_end")
+                }
+                if (tpAppSwitchActive) {
+                    tpAppSwitchActive = false
+                    tpAppSwitchAccumX = 0f
+                    emitTouchpadGesture("switch_app_end")
                 }
                 if (action == MotionEvent.ACTION_CANCEL && tpMaxPointers >= 2) {
                     Log.d(
@@ -668,7 +713,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     tpMultiFingerCount in 3..4 &&
                     hypot(tpMultiDeltaX, tpMultiDeltaY) >= MULTI_SWIPE_LIFT_DIST
                 ) {
-                    triggerMultiFingerSwipe(tpMultiFingerCount, tpMultiDeltaX, tpMultiDeltaY)
+                    triggerMultiFingerSwipe(
+                        tpMultiFingerCount,
+                        tpMultiDeltaX,
+                        tpMultiDeltaY,
+                        liveHold = false
+                    )
                 } else if (action == MotionEvent.ACTION_UP &&
                     !tpMoved &&
                     !tpPhysicalClickOccurred &&
@@ -701,6 +751,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpMultiDeltaX = 0f
                 tpMultiDeltaY = 0f
                 tpMultiSwipeTriggered = false
+                tpAppSwitchActive = false
+                tpAppSwitchAccumX = 0f
                 tpPrevPointerCount = 0
             }
         }
@@ -714,6 +766,11 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         if (tpTwoFingerMode == TP_TWO_PINCH) {
             emitTouchpadGesture("pinch_zoom_end")
         }
+        if (tpAppSwitchActive) {
+            tpAppSwitchActive = false
+            tpAppSwitchAccumX = 0f
+            emitTouchpadGesture("switch_app_end")
+        }
         if (tpTapDragging) {
             tpTapDragging = false
             postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
@@ -726,6 +783,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         tpMultiDeltaX = 0f
         tpMultiDeltaY = 0f
         tpMultiSwipeTriggered = false
+        tpAppSwitchActive = false
+        tpAppSwitchAccumX = 0f
         tpCachedDeviceId = -1
         lastLoggedCaptureDeviceId = -1
         lastLoggedCaptureSource = 0

@@ -391,6 +391,10 @@ class RemoteSessionController extends ChangeNotifier {
   final _pendingMouseClicks = <int, Timer>{};
   bool _pinchCtrlHeld = false;
   Timer? _pinchCtrlReleaseTimer;
+  bool _appSwitchAltHeld = false;
+  bool _appSwitchTabPending = false;
+  bool _appSwitchEndRequested = false;
+  Timer? _appSwitchSafetyTimer;
   bool get pointerCaptureActive => _pointerCaptureActive;
   VoidCallback? onExternalPointerInteraction;
 
@@ -2351,6 +2355,25 @@ class RemoteSessionController extends ChangeNotifier {
     }
   }
 
+  void _releaseAppSwitchAlt() {
+    _appSwitchSafetyTimer?.cancel();
+    _appSwitchSafetyTimer = null;
+    _appSwitchTabPending = false;
+    _appSwitchEndRequested = false;
+    if (_appSwitchAltHeld) {
+      _appSwitchAltHeld = false;
+      sendKey(WinKeys.lAlt, false);
+    }
+  }
+
+  void _armAppSwitchSafetyTimer() {
+    _appSwitchSafetyTimer?.cancel();
+    _appSwitchSafetyTimer = Timer(
+      const Duration(seconds: 8),
+      _releaseAppSwitchAlt,
+    );
+  }
+
   void _handleTouchpadGesture(String gesture, int delta) {
     if (_viewOnly || _sessionHandle == null) return;
     switch (gesture) {
@@ -2365,6 +2388,59 @@ class RemoteSessionController extends ChangeNotifier {
         break;
       case 'switch_app_prev':
         sendCombo([WinKeys.lAlt, WinKeys.lShift, WinKeys.tab]);
+        break;
+      case 'switch_app_start':
+        final sess = _sessionHandle;
+        if (sess == null) break;
+        if (!_appSwitchAltHeld) {
+          _appSwitchAltHeld = true;
+          _appSwitchTabPending = true;
+          _appSwitchEndRequested = false;
+          sendKey(WinKeys.lAlt, true);
+          _armAppSwitchSafetyTimer();
+          final reverse = delta < 0;
+          if (reverse) {
+            sendKey(WinKeys.lShift, true);
+          }
+          Future.delayed(const Duration(milliseconds: 12), () {
+            if (_disposed || _viewOnly || _sessionHandle != sess || !_appSwitchAltHeld) {
+              return;
+            }
+            sendKey(WinKeys.tab, true);
+            Future.delayed(const Duration(milliseconds: 42), () {
+              if (_disposed || _sessionHandle != sess) return;
+              sendKey(WinKeys.tab, false);
+              if (reverse) {
+                sendKey(WinKeys.lShift, false);
+              }
+              _appSwitchTabPending = false;
+              if (_appSwitchEndRequested) {
+                _releaseAppSwitchAlt();
+              }
+            });
+          });
+        }
+        break;
+      case 'switch_app_step':
+        if (_appSwitchAltHeld && !_appSwitchTabPending && delta != 0) {
+          _armAppSwitchSafetyTimer();
+          final key = delta > 0 ? WinKeys.arrowRight : WinKeys.arrowLeft;
+          final sess = _sessionHandle;
+          sendKey(key, true);
+          Future.delayed(const Duration(milliseconds: 28), () {
+            if (_disposed || _sessionHandle != sess) return;
+            sendKey(key, false);
+          });
+        }
+        break;
+      case 'switch_app_end':
+        if (_appSwitchAltHeld) {
+          if (_appSwitchTabPending) {
+            _appSwitchEndRequested = true;
+          } else {
+            _releaseAppSwitchAlt();
+          }
+        }
         break;
       case 'desktop_left':
         sendCombo([WinKeys.lCtrl, WinKeys.lWin, WinKeys.arrowLeft]);
@@ -2492,6 +2568,11 @@ class RemoteSessionController extends ChangeNotifier {
     _pinchCtrlReleaseTimer?.cancel();
     _pinchCtrlReleaseTimer = null;
     _pinchCtrlHeld = false;
+    _appSwitchSafetyTimer?.cancel();
+    _appSwitchSafetyTimer = null;
+    _appSwitchAltHeld = false;
+    _appSwitchTabPending = false;
+    _appSwitchEndRequested = false;
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
     if (_sessionHandle != null) {
@@ -2874,6 +2955,11 @@ class RemoteSessionController extends ChangeNotifier {
     _pinchCtrlReleaseTimer?.cancel();
     _pinchCtrlReleaseTimer = null;
     _pinchCtrlHeld = false;
+    _appSwitchSafetyTimer?.cancel();
+    _appSwitchSafetyTimer = null;
+    _appSwitchAltHeld = false;
+    _appSwitchTabPending = false;
+    _appSwitchEndRequested = false;
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
     if (_a11yInterceptActive) {
