@@ -26,7 +26,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         private const val TP_TWO_PINCH = 2
 
         private const val TAP_SLOP = 24f
-        private const val DOUBLE_TAP_WINDOW_MS = 340L
+        private const val TAP_DRAG_ARM_WINDOW_MS = 230L
         private const val DOUBLE_TAP_MAX_DIST = 260f
         private const val PINCH_LOCK_SPAN_DELTA = 16f
         private const val PINCH_STEP_SPAN = 18f
@@ -55,9 +55,11 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     private var tpMoved = false
     private var tpPhysicalClickOccurred = false
     private var tpTapDragging = false
-    private var tpLastSingleTapUpMs = 0L
-    private var tpLastTapX = 0f
-    private var tpLastTapY = 0f
+    private var pendingSingleTapAtMs = 0L
+    private var pendingSingleTapX = 0f
+    private var pendingSingleTapY = 0f
+    private var pendingSingleTapRunnable: Runnable? = null
+    private var pendingDoubleClick2Runnable: Runnable? = null
     private var pendingClickUpButton = 0
     private var pendingClickUpRunnable: Runnable? = null
     private var tpStartCentroidX = 0f
@@ -268,6 +270,40 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         return hypot(dx, dy)
     }
 
+    private fun cancelPendingSingleTap(): Boolean {
+        val runnable = pendingSingleTapRunnable ?: return false
+        mainHandler.removeCallbacks(runnable)
+        pendingSingleTapRunnable = null
+        pendingSingleTapAtMs = 0L
+        return true
+    }
+
+    private fun flushPendingSingleTapNow() {
+        if (cancelPendingSingleTap()) {
+            emitSyntheticClick(1)
+        }
+    }
+
+    private fun schedulePendingSingleTap(now: Long, x: Float, y: Float) {
+        cancelPendingSingleTap()
+        pendingSingleTapAtMs = now
+        pendingSingleTapX = x
+        pendingSingleTapY = y
+        val runnable = Runnable {
+            pendingSingleTapRunnable = null
+            pendingSingleTapAtMs = 0L
+            emitSyntheticClick(1)
+        }
+        pendingSingleTapRunnable = runnable
+        mainHandler.postDelayed(runnable, TAP_DRAG_ARM_WINDOW_MS)
+    }
+
+    private fun cancelPendingDoubleClick2() {
+        val runnable = pendingDoubleClick2Runnable ?: return
+        mainHandler.removeCallbacks(runnable)
+        pendingDoubleClick2Runnable = null
+    }
+
     private fun flushPendingSyntheticClickUp() {
         val runnable = pendingClickUpRunnable ?: return
         val button = pendingClickUpButton
@@ -340,6 +376,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
             }
             if (effectiveButtons != 0) {
                 tpPhysicalClickOccurred = true
+                cancelPendingSingleTap()
+                cancelPendingDoubleClick2()
                 if (tpTapDragging && (effectiveButtons and MotionEvent.BUTTON_PRIMARY) != 0) {
                     tpTapDragging = false
                 }
@@ -371,22 +409,28 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpPrevCentroidY = cy
                 tpPrevPointerCount = 1
 
-                // Windows Precision Touchpad double-tap-and-hold / double-tap-and-drag:
-                // immediately hold left button on the 2nd touch so both stationary long-press
-                // and drag work, while a quick release produces a clean double-click.
-                val gap = now - tpLastSingleTapUpMs
-                val tapDist = hypot(cx - tpLastTapX, cy - tpLastTapY)
-                if (tpLastSingleTapUpMs != 0L &&
-                    gap in 0L..DOUBLE_TAP_WINDOW_MS &&
+                // True Windows Precision Touchpad tap-and-hold / tap-and-drag:
+                // Tap 1 is deferred for TAP_DRAG_ARM_WINDOW_MS. If Tap 2 lands in time near
+                // the same spot, cancel Tap 1 and hold ONE clean LEFT DOWN (no WM_LBUTTONDBLCLK).
+                // On Tap 2 UP: hold/drag sends LEFT UP; quick release sends Click #1 UP + Click #2.
+                val hasPendingTap = pendingSingleTapRunnable != null
+                val gap = if (hasPendingTap) now - pendingSingleTapAtMs else -1L
+                val tapDist = if (hasPendingTap) hypot(cx - pendingSingleTapX, cy - pendingSingleTapY) else Float.MAX_VALUE
+                if (hasPendingTap &&
+                    gap in 0L..TAP_DRAG_ARM_WINDOW_MS &&
                     tapDist <= DOUBLE_TAP_MAX_DIST &&
                     !tpPhysicalClickOccurred
                 ) {
+                    cancelPendingSingleTap()
+                    cancelPendingDoubleClick2()
                     flushPendingSyntheticClickUp()
                     tpTapDragging = true
-                    tpLastSingleTapUpMs = 0L
                     postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to true))
-                    Log.d(TAG, "double-tap-hold DOWN gap=${gap}ms dist=${tapDist.roundToInt()}")
+                    Log.d(TAG, "tap-drag DOWN (tap1 suppressed) gap=${gap}ms dist=${tapDist.roundToInt()}")
                 } else {
+                    if (hasPendingTap) {
+                        flushPendingSingleTapNow()
+                    }
                     tpTapDragging = false
                 }
             }
@@ -606,12 +650,19 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 if (tpTapDragging) {
                     tpTapDragging = false
                     postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
-                    if (action == MotionEvent.ACTION_UP && !tpMoved && elapsed <= 260L) {
-                        tpLastSingleTapUpMs = now
-                        tpLastTapX = tpPrevCentroidX
-                        tpLastTapY = tpPrevCentroidY
+                    if (action == MotionEvent.ACTION_UP && !tpMoved && elapsed <= 220L) {
+                        // Quick release on 2nd tap -> real Windows double-click (Click #1 just finished, emit Click #2).
+                        cancelPendingDoubleClick2()
+                        val click2 = Runnable {
+                            pendingDoubleClick2Runnable = null
+                            emitSyntheticClick(1)
+                        }
+                        pendingDoubleClick2Runnable = click2
+                        mainHandler.postDelayed(click2, 20L)
+                        Log.d(TAG, "double-click emitted elapsed=${elapsed}ms")
+                    } else {
+                        Log.d(TAG, "tap-drag UP elapsed=${elapsed}ms moved=$tpMoved")
                     }
-                    Log.d(TAG, "double-tap-hold UP elapsed=${elapsed}ms moved=$tpMoved")
                 } else if (action == MotionEvent.ACTION_UP &&
                     !tpMultiSwipeTriggered &&
                     tpMultiFingerCount in 3..4 &&
@@ -625,18 +676,15 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 ) {
                     when (tpMaxPointers) {
                         1 -> if (elapsed <= 260L) {
-                            emitSyntheticClick(1)
-                            tpLastSingleTapUpMs = now
-                            tpLastTapX = tpPrevCentroidX
-                            tpLastTapY = tpPrevCentroidY
+                            schedulePendingSingleTap(now, tpPrevCentroidX, tpPrevCentroidY)
                         }
                         2 -> if (elapsed <= 300L) {
+                            cancelPendingSingleTap()
                             emitSyntheticClick(3)
-                            tpLastSingleTapUpMs = 0L
                         }
                         3 -> if (elapsed <= 320L) {
+                            cancelPendingSingleTap()
                             emitSyntheticClick(2)
-                            tpLastSingleTapUpMs = 0L
                         }
                     }
                 } else if (tpMaxPointers >= 3 && !tpMultiSwipeTriggered) {
@@ -660,6 +708,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     }
 
     fun releaseCapturedMouseButtons() {
+        cancelPendingSingleTap()
+        cancelPendingDoubleClick2()
         flushPendingSyntheticClickUp()
         if (tpTwoFingerMode == TP_TWO_PINCH) {
             emitTouchpadGesture("pinch_zoom_end")
@@ -676,7 +726,6 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         tpMultiDeltaX = 0f
         tpMultiDeltaY = 0f
         tpMultiSwipeTriggered = false
-        tpLastSingleTapUpMs = 0L
         tpCachedDeviceId = -1
         lastLoggedCaptureDeviceId = -1
         lastLoggedCaptureSource = 0
