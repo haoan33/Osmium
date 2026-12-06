@@ -79,6 +79,10 @@ class OsmiumSettings {
     this.desiredWidth = 1920,
     this.desiredHeight = 1080,
     this.matchClientResolution = false,
+    this.displayResolutionMode = 0,
+    this.customHostWidth = 0,
+    this.customHostHeight = 0,
+    this.displayScalePercent = 150,
     this.desiredFps = 60,
     this.desiredBitrateKbps = 12000,
     this.autoBitrate = true,
@@ -118,6 +122,16 @@ class OsmiumSettings {
   final int desiredWidth;
   final int desiredHeight;
   final bool matchClientResolution;
+
+  /// Host display resolution mode:
+  /// 0 = 跟随被控端 (FollowHost), 1 = 跟随主控端 (FollowClient), 2 = 指定被控端分辨率 (Custom).
+  final int displayResolutionMode;
+  final int customHostWidth;
+  final int customHostHeight;
+
+  /// Windows display DPI scale percentage synced with Windows Display Settings.
+  /// 0 = 保持/恢复被控端原缩放; default = 150 (%).
+  final int displayScalePercent;
   final int desiredFps;
   final int desiredBitrateKbps;
   final bool autoBitrate;
@@ -221,6 +235,10 @@ class OsmiumSettings {
     int? desiredWidth,
     int? desiredHeight,
     bool? matchClientResolution,
+    int? displayResolutionMode,
+    int? customHostWidth,
+    int? customHostHeight,
+    int? displayScalePercent,
     int? desiredFps,
     int? desiredBitrateKbps,
     bool? autoBitrate,
@@ -241,6 +259,10 @@ class OsmiumSettings {
     double? keyboardOpacity,
     DisplayMode? displayMode,
   }) {
+    final resolvedMode = displayResolutionMode ??
+        (matchClientResolution != null
+            ? (matchClientResolution ? 1 : 0)
+            : this.displayResolutionMode);
     return OsmiumSettings(
       controlMode: controlMode ?? this.controlMode,
       cursorSensitivity: cursorSensitivity ?? this.cursorSensitivity,
@@ -260,8 +282,11 @@ class OsmiumSettings {
       enableHaptics: enableHaptics ?? this.enableHaptics,
       desiredWidth: desiredWidth ?? this.desiredWidth,
       desiredHeight: desiredHeight ?? this.desiredHeight,
-      matchClientResolution:
-          matchClientResolution ?? this.matchClientResolution,
+      matchClientResolution: resolvedMode == 1,
+      displayResolutionMode: resolvedMode,
+      customHostWidth: customHostWidth ?? this.customHostWidth,
+      customHostHeight: customHostHeight ?? this.customHostHeight,
+      displayScalePercent: displayScalePercent ?? this.displayScalePercent,
       desiredFps: desiredFps ?? this.desiredFps,
       desiredBitrateKbps: desiredBitrateKbps ?? this.desiredBitrateKbps,
       autoBitrate: autoBitrate ?? this.autoBitrate,
@@ -301,7 +326,11 @@ class OsmiumSettings {
     'enableHaptics': enableHaptics,
     'desiredWidth': desiredWidth,
     'desiredHeight': desiredHeight,
-    'matchClientResolution': matchClientResolution,
+    'matchClientResolution': displayResolutionMode == 1,
+    'displayResolutionMode': displayResolutionMode,
+    'customHostWidth': customHostWidth,
+    'customHostHeight': customHostHeight,
+    'displayScalePercent': displayScalePercent,
     'desiredFps': desiredFps,
     'desiredBitrateKbps': desiredBitrateKbps,
     'autoBitrate': autoBitrate,
@@ -330,6 +359,11 @@ class OsmiumSettings {
       return values[i];
     }
 
+    final savedMode = (json['displayResolutionMode'] as num?)?.toInt() ??
+        (json['matchClientResolution'] == true ? 1 : 0);
+    final clampedMode = savedMode.clamp(0, 2);
+    final savedScale = (json['displayScalePercent'] as num?)?.toInt() ?? 150;
+
     return OsmiumSettings(
       controlMode: enumAt(
         ControlMode.values,
@@ -357,7 +391,11 @@ class OsmiumSettings {
       enableHaptics: json['enableHaptics'] != false,
       desiredWidth: (json['desiredWidth'] as num?)?.toInt() ?? 1920,
       desiredHeight: (json['desiredHeight'] as num?)?.toInt() ?? 1080,
-      matchClientResolution: json['matchClientResolution'] == true,
+      matchClientResolution: clampedMode == 1,
+      displayResolutionMode: clampedMode,
+      customHostWidth: (json['customHostWidth'] as num?)?.toInt() ?? 0,
+      customHostHeight: (json['customHostHeight'] as num?)?.toInt() ?? 0,
+      displayScalePercent: savedScale == 0 ? 0 : savedScale.clamp(100, 300),
       desiredFps: ((json['desiredFps'] as num?)?.toInt() ?? 60).clamp(
         OsmiumConstants.minStreamFps,
         OsmiumConstants.maxStreamFps,

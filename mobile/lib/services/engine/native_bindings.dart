@@ -465,6 +465,16 @@ class NativeBindings {
           updateVideoParams(s, w, h, fps, br, hdr, yuv444);
     }
 
+    try {
+      setDisplayMode = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Int32, Int32, Int32, Int32),
+            void Function(Pointer<Void>, int, int, int, int)
+          >('OsmiumMobile_SetDisplayMode');
+    } catch (_) {
+      setDisplayMode = (_, _, _, _, _) {};
+    }
+
     setMouseMode = _lib
         .lookupFunction<
           Void Function(Pointer<Void>, Int32, Int32),
@@ -656,6 +666,7 @@ class NativeBindings {
   updateVideoParams;
   late final void Function(Pointer<Void>, int, int, int, int, int, int, int)
   updateVideoParamsEx;
+  late final void Function(Pointer<Void>, int, int, int, int) setDisplayMode;
   late final void Function(Pointer<Void>, int, int) setMouseMode;
   late final void Function(Pointer<Void>, int) setAudioMute;
   late final void Function(Pointer<Void>, int, int) setVirtualAudio;

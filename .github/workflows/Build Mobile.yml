@@ -13,6 +13,11 @@ on:
         type: boolean
         required: false
         default: false
+      arm64_only:
+        description: "Only build Android arm64-v8a ABI"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -210,27 +215,40 @@ jobs:
             fi
           fi
 
-      - name: Build Android APK (arm64-v8a and x86_64)
+      - name: Build Android APK
         working-directory: mobile
         env:
           TEST_SIGNING: ${{ inputs.test_signing }}
+          ARM64_ONLY: ${{ inputs.arm64_only }}
         run: |
+          PLATFORMS="android-arm64,android-x64"
+          if [ "$ARM64_ONLY" = true ]; then
+            PLATFORMS="android-arm64"
+          fi
           if [ "$TEST_SIGNING" = true ]; then
-            flutter build apk --release --split-per-abi --target-platform=android-arm64,android-x64
+            flutter build apk --release --split-per-abi --target-platform="$PLATFORMS"
           else
-            flutter build apk --release --target-platform=android-arm64,android-x64
+            flutter build apk --release --target-platform="$PLATFORMS"
           fi
 
       - name: Build Android App Bundle (Release)
         if: ${{ inputs.build_aab == true && inputs.test_signing != true }}
         working-directory: mobile
-        run: flutter build appbundle --release --target-platform=android-arm64,android-x64
+        env:
+          ARM64_ONLY: ${{ inputs.arm64_only }}
+        run: |
+          if [ "$ARM64_ONLY" = true ]; then
+            flutter build appbundle --release --target-platform=android-arm64
+          else
+            flutter build appbundle --release --target-platform=android-arm64,android-x64
+          fi
 
       - name: Verify and stage Android artifacts
         id: stage
         shell: bash
         env:
           TEST_SIGNING: ${{ inputs.test_signing }}
+          ARM64_ONLY: ${{ inputs.arm64_only }}
         run: |
           set -euo pipefail
 
@@ -250,10 +268,14 @@ jobs:
               END { exit !found }
             '
           }
+          ABIS="arm64-v8a x86_64"
+          if [ "$ARM64_ONLY" = true ]; then
+            ABIS="arm64-v8a"
+          fi
           if [ "$TEST_SIGNING" = true ]; then
             artifact_name="${artifact_name}-test"
-            apk_name="arm64-v8a and x86_64 test APKs"
-            for abi in arm64-v8a x86_64; do
+            apk_name="${ABIS} test APK"
+            for abi in $ABIS; do
               apk_src="$apk_dir/app-$abi-release.apk"
               verify_apk "$apk_src" "$abi"
               actual=$(unzip -Z1 "$apk_src" | awk -F/ '/^lib\/[^/]+\/libapp\.so$/ {print $2}')
@@ -262,7 +284,7 @@ jobs:
             done
           else
             apk_src="$apk_dir/app-release.apk"
-            for abi in arm64-v8a x86_64; do verify_apk "$apk_src" "$abi"; done
+            for abi in $ABIS; do verify_apk "$apk_src" "$abi"; done
             apk_name="Osmium-Mobile-v${version}-${short_sha}.apk"
             cp "$apk_src" "$stage_dir/$apk_name"
           fi

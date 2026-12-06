@@ -54,6 +54,9 @@ class HostSessionStatusDto {
     this.privacyScreenActive = false,
     this.touchInput = false,
     this.extendedDisplay = false,
+    this.displayScale = 0,
+    this.displayResMode = 0,
+    this.supportedResolutions = const [],
     this.lastAction = '',
     this.lastActionSeq = 0,
     this.displays = const [],
@@ -82,6 +85,9 @@ class HostSessionStatusDto {
   /// hosts only take mouse events.
   final bool touchInput;
   final bool extendedDisplay;
+  final int displayScale;
+  final int displayResMode;
+  final List<({int width, int height})> supportedResolutions;
   final String lastAction;
   final int lastActionSeq;
   final List<HostDisplayDto> displays;
@@ -93,6 +99,21 @@ class HostSessionStatusDto {
       for (final item in rawDisplays) {
         if (item is Map<String, dynamic>) {
           displays.add(HostDisplayDto.fromJson(item));
+        }
+      }
+    }
+    final rawModes = json['supportedResolutions'];
+    final modes = <({int width, int height})>[];
+    if (rawModes is List) {
+      for (final item in rawModes) {
+        final s = item?.toString() ?? '';
+        final parts = s.toLowerCase().split('x');
+        if (parts.length == 2) {
+          final w = int.tryParse(parts[0].trim()) ?? 0;
+          final h = int.tryParse(parts[1].trim()) ?? 0;
+          if (w >= 320 && h >= 240) {
+            modes.add((width: w, height: h));
+          }
         }
       }
     }
@@ -116,6 +137,9 @@ class HostSessionStatusDto {
       privacyScreenActive: json['privacyScreenActive'] == true,
       touchInput: json['touchInput'] == true,
       extendedDisplay: json['extendedDisplay'] == true,
+      displayScale: (json['displayScale'] as num?)?.toInt() ?? 0,
+      displayResMode: (json['displayResMode'] as num?)?.toInt() ?? 0,
+      supportedResolutions: modes,
       lastAction: (json['lastAction'] ?? '').toString(),
       lastActionSeq: (json['lastActionSeq'] as num?)?.toInt() ?? 0,
       displays: displays,

@@ -1,6 +1,7 @@
 package com.osmium.osmium_mobile
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,20 +16,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Coordinates between MainActivity, Flutter's InputCaptureBridge, and
  * [OsmiumKeyboardAccessibilityService] so external physical keyboard shortcuts
- * are intercepted ONLY while the remote streaming surface is in the foreground
- * with no overlay panels, chat sheets, or IME active.
+ * (Win/Meta, Alt+Tab, Ctrl+Space, Esc, F1-F12, etc.) are intercepted ONLY while
+ * the remote streaming surface is active in the foreground with no panel/chat/IME
+ * overlay blocking it.
  */
 object ExternalKeyboardBridge {
     private val serviceConnected = AtomicBoolean(false)
-    private val activityForegroundFocused = AtomicBoolean(false)
+    private val activityResumed = AtomicBoolean(false)
+    private val otherAppInForeground = AtomicBoolean(false)
     private val sessionInterceptActive = AtomicBoolean(false)
 
     private val lock = Any()
     private var inputBridge: InputCaptureBridge? = null
-    private val heldKeys = HashSet<Int>()
-    // Tracks recently intercepted (keyCode -> elapsedRealtimeMs) so MainActivity.dispatchKeyEvent
-    // drops any ROM-leaked duplicate before it reaches Flutter's HardwareKeyboard.
-    private val recentIntercepted = HashMap<Int, Long>()
+    private val heldKeys = HashSet<Long>()
+    // Tracks recently intercepted (keyCode, scanCode, action -> elapsedRealtimeMs)
+    // so MainActivity.dispatchKeyEvent drops any ROM-leaked duplicate before Flutter sees it.
+    private val recentIntercepted = HashMap<Long, Long>()
 
     fun attachInputBridge(bridge: InputCaptureBridge?) {
         synchronized(lock) {
@@ -56,9 +59,19 @@ object ExternalKeyboardBridge {
         }
     }
 
-    fun setActivityForegroundFocused(focused: Boolean) {
-        val prev = activityForegroundFocused.getAndSet(focused)
-        if (prev && !focused) {
+    fun setActivityResumed(resumed: Boolean) {
+        val prev = activityResumed.getAndSet(resumed)
+        if (resumed) {
+            otherAppInForeground.set(false)
+        } else if (prev) {
+            releaseAllHeldKeys()
+        }
+    }
+
+    fun onActivityWindowFocusChanged(hasFocus: Boolean) {
+        if (hasFocus) {
+            otherAppInForeground.set(false)
+        } else if (!activityResumed.get()) {
             releaseAllHeldKeys()
         }
     }
@@ -84,16 +97,32 @@ object ExternalKeyboardBridge {
     }
 
     internal fun onForegroundPackageChanged(ownPackage: String, activePackage: String?) {
-        if (!activePackage.isNullOrEmpty() && activePackage != ownPackage) {
-            // Another app or system UI took focus; release held remote keys immediately.
-            releaseAllHeldKeys()
+        if (activePackage.isNullOrEmpty()) return
+        if (activePackage == ownPackage) {
+            otherAppInForeground.set(false)
+            return
         }
+        // Ignore transient system bars / volume / IME host packages while our Activity is still resumed;
+        // real app switches will also trigger MainActivity.onPause().
+        if (activePackage == "com.android.systemui" || activePackage == "android") {
+            return
+        }
+        otherAppInForeground.set(true)
+        releaseAllHeldKeys()
     }
 
     fun shouldInterceptNow(): Boolean {
-        return serviceConnected.get() &&
-            activityForegroundFocused.get() &&
-            sessionInterceptActive.get()
+        return activityResumed.get() &&
+            sessionInterceptActive.get() &&
+            !otherAppInForeground.get()
+    }
+
+    private fun heldToken(keyCode: Int, scanCode: Int): Long {
+        return (keyCode.toLong() shl 32) or (scanCode.toLong() and 0xFFFFFFFFL)
+    }
+
+    private fun dedupToken(keyCode: Int, scanCode: Int, action: Int): Long {
+        return (keyCode.toLong() shl 34) or ((scanCode.toLong() and 0xFFFFFFFFL) shl 2) or (action.toLong() and 0x3L)
     }
 
     /**
@@ -104,11 +133,11 @@ object ExternalKeyboardBridge {
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) {
             return false
         }
-        val key = dedupKey(event.keyCode, event.action)
+        val key = dedupToken(event.keyCode, event.scanCode, event.action)
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             val ts = recentIntercepted[key] ?: return false
-            if (now - ts <= 120L) {
+            if (now - ts <= 150L) {
                 return true
             }
             recentIntercepted.remove(key)
@@ -116,19 +145,44 @@ object ExternalKeyboardBridge {
         }
     }
 
-    private fun dedupKey(keyCode: Int, action: Int): Int = (keyCode shl 2) or (action and 0x3)
-
-    private fun recordIntercepted(keyCode: Int, action: Int) {
+    private fun recordIntercepted(keyCode: Int, scanCode: Int, action: Int) {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             if (recentIntercepted.size > 64) {
                 recentIntercepted.entries.removeIf { now - it.value > 250L }
             }
-            recentIntercepted[dedupKey(keyCode, action)] = now
+            recentIntercepted[dedupToken(keyCode, scanCode, action)] = now
         }
     }
 
     internal fun handleAccessibilityKeyEvent(event: KeyEvent): Boolean {
+        // Android only invokes onKeyEvent while the service is bound and active.
+        serviceConnected.set(true)
+        return forwardExternalKeyEvent(event, fromAccessibility = true)
+    }
+
+    /**
+     * Fallback invoked from [MainActivity.dispatchKeyEvent] for system/meta/escape keys
+     * that a tablet ROM delivers directly to the Activity instead of routing through
+     * AccessibilityService.onKeyEvent.
+     */
+    fun handleActivityKeyEventFallback(event: KeyEvent): Boolean {
+        if (!shouldInterceptNow()) return false
+        val kc = event.keyCode
+        val sc = event.scanCode
+        val isSpecialSystemKey =
+            sc == 125 || sc == 126 || sc == 1 ||
+            kc == KeyEvent.KEYCODE_META_LEFT ||
+            kc == KeyEvent.KEYCODE_META_RIGHT ||
+            kc == KeyEvent.KEYCODE_SEARCH ||
+            kc == KeyEvent.KEYCODE_ASSIST ||
+            kc == KeyEvent.KEYCODE_ESCAPE ||
+            (kc == KeyEvent.KEYCODE_BACK && sc == 1)
+        if (!isSpecialSystemKey) return false
+        return forwardExternalKeyEvent(event, fromAccessibility = false)
+    }
+
+    private fun forwardExternalKeyEvent(event: KeyEvent, fromAccessibility: Boolean): Boolean {
         val action = event.action
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
             return false
@@ -138,9 +192,6 @@ object ExternalKeyboardBridge {
         val keyCode = event.keyCode
         val scanCode = event.scanCode
 
-        // Only handle external physical alphabetic keyboards (USB/Bluetooth/Pogo-pin docks).
-        // Virtual/soft keyboards, system navigation back, volume/power buttons, and gamepads
-        // are never intercepted here.
         if (!isExternalPhysicalKeyboardEvent(event)) {
             return false
         }
@@ -154,7 +205,8 @@ object ExternalKeyboardBridge {
             // If interception just turned off while a key was held, send its release cleanly
             // without swallowing the key event for Android.
             if (!isDown) {
-                val wasHeld = synchronized(lock) { heldKeys.remove(keyCode) }
+                val token = heldToken(keyCode, scanCode)
+                val wasHeld = synchronized(lock) { heldKeys.remove(token) }
                 if (wasHeld && bridge != null) {
                     bridge.emitAccessibilityKey(keyCode, scanCode, isDown = false, isRepeat = false)
                 }
@@ -172,14 +224,17 @@ object ExternalKeyboardBridge {
             return false
         }
 
+        val token = heldToken(keyCode, scanCode)
         synchronized(lock) {
             if (isDown) {
-                heldKeys.add(keyCode)
+                heldKeys.add(token)
             } else {
-                heldKeys.remove(keyCode)
+                heldKeys.remove(token)
             }
         }
-        recordIntercepted(keyCode, action)
+        if (fromAccessibility) {
+            recordIntercepted(keyCode, scanCode, action)
+        }
         return true
     }
 
@@ -197,19 +252,35 @@ object ExternalKeyboardBridge {
     }
 
     private fun isExternalPhysicalKeyboardEvent(event: KeyEvent): Boolean {
+        // Never intercept soft/virtual keyboard events.
+        if ((event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false
         val deviceId = event.deviceId
         if (deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false
-        val device = InputDevice.getDevice(deviceId) ?: return false
-        if (device.isVirtual) return false
-        if (device.keyboardType != InputDevice.KEYBOARD_TYPE_ALPHABETIC) return false
+
         val src = event.source
-        if ((src and InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) return false
+        val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        val isJoystick = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        val isKeyboard = (src and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+        if ((isGamepad || isJoystick) && !isKeyboard) return false
+
+        val device = InputDevice.getDevice(deviceId)
+        if (device != null) {
+            if (device.isVirtual) return false
+            // Accept both KEYBOARD_TYPE_ALPHABETIC and KEYBOARD_TYPE_NON_ALPHABETIC because many
+            // Bluetooth keyboards & tablet magnetic/pogo-pin covers expose Win/Meta, Esc, and F-keys
+            // on a secondary non-alphabetic HID interface.
+            if (device.keyboardType == InputDevice.KEYBOARD_TYPE_NONE && !isKeyboard) {
+                return false
+            }
+        } else if (!isKeyboard && event.scanCode == 0) {
+            return false
+        }
         return true
     }
 
     private fun isForwardablePcKey(keyCode: Int, scanCode: Int): Boolean {
-        // Never intercept Android hardware volume/power/brightness/media/camera keys.
-        return when (keyCode) {
+        // Never intercept Android hardware volume/power/brightness/camera/headset buttons.
+        when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP,
             KeyEvent.KEYCODE_VOLUME_DOWN,
             KeyEvent.KEYCODE_VOLUME_MUTE,
@@ -219,15 +290,40 @@ object ExternalKeyboardBridge {
             KeyEvent.KEYCODE_BRIGHTNESS_UP,
             KeyEvent.KEYCODE_BRIGHTNESS_DOWN,
             KeyEvent.KEYCODE_CAMERA,
-            KeyEvent.KEYCODE_HEADSETHOOK -> false
+            KeyEvent.KEYCODE_HEADSETHOOK -> return false
+        }
 
+        // Physical Linux evdev scanCodes for critical PC shortcut keys (works even when a tablet ROM
+        // remaps Win -> HOME/SEARCH/ASSIST or Esc -> BACK).
+        when (scanCode) {
+            1,   // KEY_ESC
+            15,  // KEY_TAB
+            29,  // KEY_LEFTCTRL
+            42,  // KEY_LEFTSHIFT
+            54,  // KEY_RIGHTSHIFT
+            56,  // KEY_LEFTALT
+            57,  // KEY_SPACE
+            58,  // KEY_CAPSLOCK
+            59, 60, 61, 62, 63, 64, 65, 66, 67, 68, // KEY_F1..KEY_F10
+            87, 88, // KEY_F11, KEY_F12
+            97,  // KEY_RIGHTCTRL
+            100, // KEY_RIGHTALT
+            125, // KEY_LEFTMETA (Win)
+            126, // KEY_RIGHTMETA (RWin)
+            127  // KEY_COMPOSE (Menu)
+            -> return true
+        }
+
+        return when (keyCode) {
             // Physical Esc key (some Android keymaps emit KEYCODE_BACK with Linux KEY_ESC scanCode=1).
             KeyEvent.KEYCODE_ESCAPE -> true
             KeyEvent.KEYCODE_BACK -> scanCode == 1
 
-            // Modifiers & system shortcut keys (Win/Meta, Alt, Ctrl, Shift, Tab, Menu).
+            // Modifiers & system shortcut keys (Win/Meta, Search/Assist on Android-mode BT keyboards, Alt, Ctrl, Shift, Tab, Menu).
             KeyEvent.KEYCODE_META_LEFT,
             KeyEvent.KEYCODE_META_RIGHT,
+            KeyEvent.KEYCODE_SEARCH,
+            KeyEvent.KEYCODE_ASSIST,
             KeyEvent.KEYCODE_ALT_LEFT,
             KeyEvent.KEYCODE_ALT_RIGHT,
             KeyEvent.KEYCODE_CTRL_LEFT,
@@ -290,6 +386,15 @@ object ExternalKeyboardBridge {
 class OsmiumKeyboardAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
+        // Explicitly reinforce FLAG_REQUEST_FILTER_KEY_EVENTS at runtime for tablet ROMs
+        // that do not always apply XML-only accessibilityFlags.
+        val info = serviceInfo
+        if (info != null) {
+            info.flags = info.flags or
+                AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+            serviceInfo = info
+        }
         ExternalKeyboardBridge.onServiceConnected()
     }
 

@@ -72,6 +72,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
   bool _showA11yGuide = false;
   bool _a11yServiceEnabled = false;
   bool _pendingEnableA11y = false;
+  bool _resolutionMenuOpen = false;
 
   @override
   void initState() {
@@ -690,18 +691,48 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     final s = widget.settings;
     final ctrl = widget.controller;
     final displays = ctrl.hostStatus.displays;
-    const resolutions = [
+    const qualityTiers = [
       (1280, 720, '720P'),
       (1920, 1080, '1080P'),
       (2560, 1440, '2K'),
       (3840, 2160, '4K'),
     ];
+    const scaleOptions = <int>[0, 100, 125, 150, 175, 200, 225, 250];
     const fps = OsmiumConstants.fpsPresets;
 
     void applyVideo(OsmiumSettings next) {
       widget.onSettingsChanged(next);
       ctrl.applySettings(next, updateVideo: true);
     }
+
+    void applyDisplayMode(
+      OsmiumSettings next, {
+      bool explicitScaleChange = false,
+    }) {
+      widget.onSettingsChanged(next);
+      ctrl.applySettings(
+        next,
+        updateDisplayMode: true,
+        explicitScaleChange: explicitScaleChange,
+      );
+    }
+
+    final fullClientRes =
+        RemoteSessionController.resolveFullScreenClientResolution(
+          portrait: ctrl.orientationMode == 1,
+        );
+    final hostModes = ctrl.hostStatus.supportedResolutions;
+    final liveScale = ctrl.hostStatus.displayScale;
+    final scaleSummary = s.displayScalePercent == 0
+        ? (liveScale > 0 ? '原缩放 ($liveScale%)' : '原缩放')
+        : '${s.displayScalePercent}%';
+    final resSummary = switch (s.displayResolutionMode) {
+      1 => '跟随主控端 (${fullClientRes.width}×${fullClientRes.height})',
+      2 when s.customHostWidth > 0 && s.customHostHeight > 0 =>
+        '${s.customHostWidth}×${s.customHostHeight}',
+      _ =>
+        '跟随被控端 (${ctrl.hostStatus.nativeWidth}×${ctrl.hostStatus.nativeHeight})',
+    };
 
     return _Group(
       children: [
@@ -716,66 +747,192 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               onSelect: (i) => ctrl.switchDisplay(displays[i].index),
             ),
           ),
-        _LabeledRow(
-          label: OsmiumStrings.screenRatio,
-          child: _Segmented(
-            labels: OsmiumStrings.displayModes,
-            selected: DisplayMode.values.indexOf(s.displayMode),
-            onSelect: (i) => widget.onSettingsChanged(
-              s.copyWith(displayMode: DisplayMode.values[i]),
+        // 1. 分辨率（跟随被控端 / 跟随主控端 / 系统支持分辨率 + Windows 缩放比例）
+        if (Platform.isAndroid && !ctrl.isExtendedDisplay) ...[
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              OsmiumHaptics.selection();
+              setState(() => _resolutionMenuOpen = !_resolutionMenuOpen);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  const Text(
+                    '分辨率',
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '$resSummary · $scaleSummary',
+                      textAlign: TextAlign.right,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 12,
+                        color: OsmiumColors.accentOnGlass,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _resolutionMenuOpen
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: Colors.white.withValues(alpha: 0.64),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
+          if (_resolutionMenuOpen)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.055),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.09),
+                    width: 0.75,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '桌面分辨率',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _ResolutionChip(
+                          label: '跟随被控端',
+                          selected: s.displayResolutionMode == 0,
+                          onTap: () => applyDisplayMode(
+                            s.copyWith(
+                              displayResolutionMode: 0,
+                              customHostWidth: 0,
+                              customHostHeight: 0,
+                            ),
+                          ),
+                        ),
+                        _ResolutionChip(
+                          label:
+                              '跟随主控端 ${fullClientRes.width}×${fullClientRes.height}',
+                          selected: s.displayResolutionMode == 1,
+                          onTap: () => applyDisplayMode(
+                            s.copyWith(displayResolutionMode: 1),
+                          ),
+                        ),
+                        for (final m in hostModes)
+                          _ResolutionChip(
+                            label: '${m.width}×${m.height}',
+                            mono: true,
+                            selected:
+                                s.displayResolutionMode == 2 &&
+                                s.customHostWidth == m.width &&
+                                s.customHostHeight == m.height,
+                            onTap: () => applyDisplayMode(
+                              s.copyWith(
+                                displayResolutionMode: 2,
+                                customHostWidth: m.width,
+                                customHostHeight: m.height,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      'Windows 缩放比例${liveScale > 0 ? '（当前系统 $liveScale%）' : ''}',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final pct in scaleOptions)
+                          _ResolutionChip(
+                            label: pct == 0 ? '原缩放' : '$pct%',
+                            mono: pct != 0,
+                            selected: s.displayScalePercent == pct,
+                            onTap: () => applyDisplayMode(
+                              s.copyWith(displayScalePercent: pct),
+                              explicitScaleChange: true,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '选择“跟随主控端”时若物理屏不支持该比例，将自动切换至独占虚拟屏并屏蔽物理屏输出；断开后自动恢复原桌面布局与缩放。',
+                      style: TextStyle(
+                        fontFamily: OsmiumTheme.fontFamily,
+                        fontSize: 10.5,
+                        height: 1.35,
+                        color: Colors.white.withValues(alpha: 0.45),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+        // 2. 画质（保持当前分辨率比例不变，仅调整清晰度上限）
         _LabeledRow(
-          label: '串流分辨率',
+          label: '画质',
           child: _Segmented(
             mono: true,
-            labels: [for (final r in resolutions) r.$3],
-            selected: (Platform.isAndroid && s.matchClientResolution)
-                ? -1
-                : resolutions.indexWhere(
-                    (r) => s.desiredWidth == r.$1 && s.desiredHeight == r.$2,
-                  ),
+            labels: [for (final q in qualityTiers) q.$3],
+            selected: qualityTiers.indexWhere(
+              (q) => s.desiredWidth == q.$1 && s.desiredHeight == q.$2,
+            ),
             onSelect: (i) => applyVideo(
               s.copyWith(
-                desiredWidth: resolutions[i].$1,
-                desiredHeight: resolutions[i].$2,
-                matchClientResolution: false,
+                desiredWidth: qualityTiers[i].$1,
+                desiredHeight: qualityTiers[i].$2,
               ),
             ),
           ),
         ),
-        if (Platform.isAndroid && !ctrl.isExtendedDisplay) ...[
-          _ToggleRow(
-            label: '跟随本机分辨率',
-            value: s.matchClientResolution,
-            onChanged: (v) =>
-                applyVideo(s.copyWith(matchClientResolution: v)),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: Text(
-              s.matchClientResolution
-                  ? '被控电脑将自动匹配当前显示区域分辨率（优先原生支持，不支持时自动启用虚拟屏）'
-                  : '选固定档位时保持原有串流上限；开启“跟随本机分辨率”可让被控电脑匹配本机显示区域',
-              style: TextStyle(
-                fontFamily: OsmiumTheme.fontFamily,
-                fontSize: 11,
-                height: 1.35,
-                color: Colors.white.withValues(alpha: 0.48),
-              ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(
+            '保持当前画面比例不变，仅调整视频清晰度',
+            style: TextStyle(
+              fontFamily: OsmiumTheme.fontFamily,
+              fontSize: 11,
+              height: 1.3,
+              color: Colors.white.withValues(alpha: 0.45),
             ),
           ),
-        ],
-        _LabeledRow(
-          label: '帧率',
-          child: _Segmented(
-            mono: true,
-            labels: [for (final f in fps) '$f'],
-            selected: fps.indexOf(s.desiredFps),
-            onSelect: (i) => applyVideo(s.copyWith(desiredFps: fps[i])),
-          ),
         ),
+        // 3. 码率（与原来保持一致）
         _ToggleRow(
           label: '自动码率',
           value: s.autoBitrate,
@@ -814,6 +971,26 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             onChanged: (v) =>
                 applyVideo(s.copyWith(desiredBitrateKbps: v.round() * 1000)),
           ),
+        // 4. 帧率（与原来保持一致）
+        _LabeledRow(
+          label: '帧率',
+          child: _Segmented(
+            mono: true,
+            labels: [for (final f in fps) '$f'],
+            selected: fps.indexOf(s.desiredFps),
+            onSelect: (i) => applyVideo(s.copyWith(desiredFps: fps[i])),
+          ),
+        ),
+        _LabeledRow(
+          label: OsmiumStrings.screenRatio,
+          child: _Segmented(
+            labels: OsmiumStrings.displayModes,
+            selected: DisplayMode.values.indexOf(s.displayMode),
+            onSelect: (i) => widget.onSettingsChanged(
+              s.copyWith(displayMode: DisplayMode.values[i]),
+            ),
+          ),
+        ),
         _ToggleRow(
           label: 'HDR',
           value: s.enableHdr,
@@ -1958,6 +2135,66 @@ class _ChatLaunchButton extends StatelessWidget {
                 color: Colors.white.withValues(alpha: 0.56),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ResolutionChip extends StatelessWidget {
+  const _ResolutionChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.mono = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool mono;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        OsmiumHaptics.selection();
+        onTap();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? OsmiumColors.accentOnGlass.withValues(alpha: 0.22)
+              : Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: selected
+                ? OsmiumColors.accentOnGlass.withValues(alpha: 0.72)
+                : Colors.white.withValues(alpha: 0.10),
+            width: 0.85,
+          ),
+        ),
+        child: Text(
+          label,
+          style: mono
+              ? OsmiumTheme.monoStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected
+                      ? OsmiumColors.accentOnGlass
+                      : Colors.white.withValues(alpha: 0.84),
+                )
+              : TextStyle(
+                  fontFamily: OsmiumTheme.fontFamily,
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected
+                      ? OsmiumColors.accentOnGlass
+                      : Colors.white.withValues(alpha: 0.84),
+                ),
         ),
       ),
     );
