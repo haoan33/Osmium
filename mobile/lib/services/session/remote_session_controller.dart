@@ -389,6 +389,8 @@ class RemoteSessionController extends ChangeNotifier {
   double _capturedMouseRemainderX = 0;
   double _capturedMouseRemainderY = 0;
   final _pendingMouseClicks = <int, Timer>{};
+  bool _pinchCtrlHeld = false;
+  Timer? _pinchCtrlReleaseTimer;
   bool get pointerCaptureActive => _pointerCaptureActive;
   VoidCallback? onExternalPointerInteraction;
 
@@ -2340,6 +2342,15 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendTouch(_sessionHandle, seq: _touchSeq, contacts: contacts);
   }
 
+  void _releasePinchCtrl() {
+    _pinchCtrlReleaseTimer?.cancel();
+    _pinchCtrlReleaseTimer = null;
+    if (_pinchCtrlHeld) {
+      _pinchCtrlHeld = false;
+      sendKey(WinKeys.lCtrl, false);
+    }
+  }
+
   void _handleTouchpadGesture(String gesture, int delta) {
     if (_viewOnly || _sessionHandle == null) return;
     switch (gesture) {
@@ -2363,11 +2374,32 @@ class RemoteSessionController extends ChangeNotifier {
         break;
       case 'pinch_zoom':
         if (delta != 0) {
-          sendKey(WinKeys.lCtrl, true);
-          engine.sendMouseWheel(_sessionHandle, dx: 0, dy: delta);
-          Future.delayed(
-            const Duration(milliseconds: 25),
-            () => sendKey(WinKeys.lCtrl, false),
+          final sess = _sessionHandle;
+          _pinchCtrlReleaseTimer?.cancel();
+          if (!_pinchCtrlHeld) {
+            _pinchCtrlHeld = true;
+            sendKey(WinKeys.lCtrl, true);
+            Future.delayed(const Duration(milliseconds: 10), () {
+              if (_disposed || _viewOnly || _sessionHandle != sess || sess == null) {
+                return;
+              }
+              engine.sendMouseWheel(sess, dx: 0, dy: delta);
+            });
+          } else {
+            engine.sendMouseWheel(sess, dx: 0, dy: delta);
+          }
+          _pinchCtrlReleaseTimer = Timer(
+            const Duration(milliseconds: 180),
+            _releasePinchCtrl,
+          );
+        }
+        break;
+      case 'pinch_zoom_end':
+        if (_pinchCtrlHeld) {
+          _pinchCtrlReleaseTimer?.cancel();
+          _pinchCtrlReleaseTimer = Timer(
+            const Duration(milliseconds: 35),
+            _releasePinchCtrl,
           );
         }
         break;
@@ -2396,14 +2428,34 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   void sendCombo(List<WinKeySpec> keys) {
-    if (_viewOnly || _sessionHandle == null || keys.isEmpty) return;
-    for (final k in keys) {
+    final sess = _sessionHandle;
+    if (_viewOnly || sess == null || keys.isEmpty) return;
+    if (keys.length == 1) {
+      sendKey(keys.first, true);
+      Future.delayed(const Duration(milliseconds: 40), () {
+        if (_disposed || _sessionHandle != sess) return;
+        sendKey(keys.first, false);
+      });
+      return;
+    }
+    final modifiers = keys.sublist(0, keys.length - 1);
+    final triggerKey = keys.last;
+    for (final k in modifiers) {
       sendKey(k, true);
     }
-    Future.delayed(const Duration(milliseconds: 35), () {
-      for (final k in keys.reversed) {
-        sendKey(k, false);
-      }
+    Future.delayed(const Duration(milliseconds: 10), () {
+      if (_disposed || _sessionHandle != sess) return;
+      sendKey(triggerKey, true);
+      Future.delayed(const Duration(milliseconds: 50), () {
+        if (_disposed || _sessionHandle != sess) return;
+        sendKey(triggerKey, false);
+        Future.delayed(const Duration(milliseconds: 12), () {
+          if (_disposed || _sessionHandle != sess) return;
+          for (final k in modifiers.reversed) {
+            sendKey(k, false);
+          }
+        });
+      });
     });
   }
 
@@ -2437,6 +2489,9 @@ class RemoteSessionController extends ChangeNotifier {
   }
 
   void releaseHeldKeys() {
+    _pinchCtrlReleaseTimer?.cancel();
+    _pinchCtrlReleaseTimer = null;
+    _pinchCtrlHeld = false;
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
     if (_sessionHandle != null) {
@@ -2816,6 +2871,9 @@ class RemoteSessionController extends ChangeNotifier {
       );
     }
 
+    _pinchCtrlReleaseTimer?.cancel();
+    _pinchCtrlReleaseTimer = null;
+    _pinchCtrlHeld = false;
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
     if (_a11yInterceptActive) {
