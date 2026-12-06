@@ -698,6 +698,35 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             ],
           ),
         ),
+        if (Platform.isAndroid) ...[
+          _ToggleRow(
+            label: '右 Ctrl 替代 Win 键',
+            value: s.keySubRightCtrlToWin,
+            onChanged: (v) {
+              final next = s.copyWith(keySubRightCtrlToWin: v);
+              widget.onSettingsChanged(next);
+              ctrl.applySettings(next);
+            },
+          ),
+          _ToggleRow(
+            label: 'Alt + Caps 替代 Alt + Tab',
+            value: s.keySubAltCapsToTab,
+            onChanged: (v) {
+              final next = s.copyWith(keySubAltCapsToTab: v);
+              widget.onSettingsChanged(next);
+              ctrl.applySettings(next);
+            },
+          ),
+          _ToggleRow(
+            label: '右 Alt 替代 Esc 键',
+            value: s.keySubRightAltToEsc,
+            onChanged: (v) {
+              final next = s.copyWith(keySubRightAltToEsc: v);
+              widget.onSettingsChanged(next);
+              ctrl.applySettings(next);
+            },
+          ),
+        ],
       ],
     );
   }

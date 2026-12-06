@@ -112,6 +112,24 @@ object ExternalKeyboardBridge {
         )
     }
 
+    private val mainHandler by lazy {
+        android.os.Handler(android.os.Looper.getMainLooper())
+    }
+
+    private fun syncServiceFilterFlag() {
+        if (!serviceConnected.get()) return
+        val enabled = shouldInterceptNow()
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            OsmiumKeyboardAccessibilityService.syncFilterKeyEventsFlag(enabled)
+        } else {
+            mainHandler.post {
+                if (serviceConnected.get()) {
+                    OsmiumKeyboardAccessibilityService.syncFilterKeyEventsFlag(shouldInterceptNow())
+                }
+            }
+        }
+    }
+
     fun setActivityResumed(resumed: Boolean, windowFocused: Boolean = activityWindowFocused.get()) {
         val prev = activityResumed.getAndSet(resumed)
         activityWindowFocused.set(windowFocused)
@@ -122,6 +140,7 @@ object ExternalKeyboardBridge {
         } else if (prev) {
             releaseAllHeldKeys()
         }
+        syncServiceFilterFlag()
     }
 
     fun onActivityWindowFocusChanged(hasFocus: Boolean) {
@@ -131,6 +150,7 @@ object ExternalKeyboardBridge {
         } else {
             releaseAllHeldKeys()
         }
+        syncServiceFilterFlag()
     }
 
     fun setSessionInterceptActive(
@@ -151,12 +171,15 @@ object ExternalKeyboardBridge {
         if (prev && !active) {
             releaseAllHeldKeys()
         }
+        syncServiceFilterFlag()
     }
 
     internal fun onServiceConnected() {
         serviceConnected.set(true)
+        otherAppInForeground.set(false)
         val bridge = synchronized(lock) { inputBridge }
         bridge?.emitAccessibilityServiceState(true)
+        syncServiceFilterFlag()
     }
 
     internal fun onServiceDisconnected() {
@@ -174,6 +197,7 @@ object ExternalKeyboardBridge {
         if (activePackage.isNullOrEmpty()) return
         if (activePackage == ownPackage) {
             otherAppInForeground.set(false)
+            syncServiceFilterFlag()
             return
         }
         // Ignore transient system bars / volume / IME host packages while our Activity
@@ -190,6 +214,7 @@ object ExternalKeyboardBridge {
         }
         otherAppInForeground.set(true)
         releaseAllHeldKeys()
+        syncServiceFilterFlag()
     }
 
     fun shouldInterceptNow(): Boolean {
@@ -354,8 +379,11 @@ object ExternalKeyboardBridge {
     }
 
     private fun isExternalPhysicalKeyboardEvent(event: KeyEvent): Boolean {
-        // Never intercept soft/virtual on-screen keyboard events.
+        // Never intercept soft/virtual on-screen keyboard or virtual navigation hard-key events.
         if ((event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false
+        if ((event.flags and KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0 && event.scanCode == 0) {
+            return false
+        }
         val deviceId = event.deviceId
         if (deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD && event.scanCode == 0) return false
 
@@ -368,10 +396,20 @@ object ExternalKeyboardBridge {
         val device = InputDevice.getDevice(deviceId)
         if (device != null) {
             if (device.isVirtual && event.scanCode == 0) return false
-            // Accept both KEYBOARD_TYPE_ALPHABETIC and KEYBOARD_TYPE_NON_ALPHABETIC because many
-            // Bluetooth keyboards & tablet magnetic/pogo-pin covers (e.g., OnePlus Smart Keyboard)
-            // expose Win/Meta, Esc, and F-keys on a secondary non-alphabetic HID interface.
+            // Match UU远程 (M5.d.d + ee.e.x): accept ALPHABETIC keyboards, keyboards with standard
+            // A/Z/Space/Enter keys, or tablet pogo-pin/Bluetooth shortcut sub-devices with scanCode != 0.
+            val hasCoreKeys = try {
+                device.hasKeys(
+                    KeyEvent.KEYCODE_A,
+                    KeyEvent.KEYCODE_Z,
+                    KeyEvent.KEYCODE_SPACE,
+                    KeyEvent.KEYCODE_ENTER
+                ).all { it }
+            } catch (_: Exception) {
+                false
+            }
             if (device.keyboardType == InputDevice.KEYBOARD_TYPE_NONE &&
+                !hasCoreKeys &&
                 !isKeyboard &&
                 event.scanCode == 0
             ) {
@@ -556,19 +594,35 @@ class OsmiumKeyboardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // Explicitly reinforce FLAG_REQUEST_FILTER_KEY_EVENTS at runtime for tablet ROMs
-        // that do not always apply XML-only accessibilityFlags.
+        // Match UU远程 (UURemoteAccessibilityService): request ONLY
+        // FLAG_REQUEST_FILTER_KEY_EVENTS without AccessibilityServiceInfo.DEFAULT
+        // so ColorOS/OEM ROMs bind key-event filtering cleanly without treating
+        // Osmium as a full screen-reader/UI-inspection service.
         val info = serviceInfo ?: AccessibilityServiceInfo().apply {
-            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 50
+            notificationTimeout = 100
         }
-        info.flags = info.flags or
-            AccessibilityServiceInfo.DEFAULT or
+        info.flags = (info.flags and AccessibilityServiceInfo.DEFAULT.inv()) or
             AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         serviceInfo = info
+        activeServiceRef = java.lang.ref.WeakReference(this)
         refreshImePackagesIfNeeded()
         ExternalKeyboardBridge.onServiceConnected()
+    }
+
+    fun applyFilterKeyEventsFlag(enabled: Boolean) {
+        val info = serviceInfo ?: AccessibilityServiceInfo().apply {
+            notificationTimeout = 100
+        }
+        val baseFlags = info.flags and AccessibilityServiceInfo.DEFAULT.inv()
+        val targetFlags = if (enabled) {
+            baseFlags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        } else {
+            baseFlags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
+        }
+        if (info.flags != targetFlags) {
+            info.flags = targetFlags
+            serviceInfo = info
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -591,8 +645,21 @@ class OsmiumKeyboardAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        if (activeServiceRef?.get() === this) {
+            activeServiceRef = null
+        }
         ExternalKeyboardBridge.onServiceDisconnected()
         return super.onUnbind(intent)
+    }
+
+    companion object {
+        @Volatile
+        private var activeServiceRef: java.lang.ref.WeakReference<OsmiumKeyboardAccessibilityService>? =
+            null
+
+        fun syncFilterKeyEventsFlag(enabled: Boolean) {
+            activeServiceRef?.get()?.applyFilterKeyEventsFlag(enabled)
+        }
     }
 
     override fun onDestroy() {

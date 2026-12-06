@@ -184,7 +184,7 @@ class _SessionViewState extends State<SessionView>
         return true;
       }
       _heldPhysicalKeys[event.physicalKey] = spec;
-      widget.controller.sendKey(spec, true);
+      widget.controller.sendHardwareKey(spec, true);
       return true;
     }
     if (event is KeyUpEvent) {
@@ -193,7 +193,7 @@ class _SessionViewState extends State<SessionView>
         return true;
       }
       _heldPhysicalKeys.remove(event.physicalKey);
-      widget.controller.sendKey(spec, false);
+      widget.controller.sendHardwareKey(spec, false);
       return true;
     }
     return false;
@@ -202,7 +202,7 @@ class _SessionViewState extends State<SessionView>
   void _releaseHeldPhysicalKeys() {
     if (_heldPhysicalKeys.isEmpty) return;
     for (final spec in _heldPhysicalKeys.values) {
-      widget.controller.sendKey(spec, false);
+      widget.controller.sendHardwareKey(spec, false);
     }
     _heldPhysicalKeys.clear();
   }

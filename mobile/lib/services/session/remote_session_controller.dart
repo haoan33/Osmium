@@ -2140,7 +2140,7 @@ class RemoteSessionController extends ChangeNotifier {
             } else {
               _a11yHeldVks.remove(spec.vk);
             }
-            sendKey(spec, isDown);
+            sendHardwareKey(spec, isDown, metaState: metaState);
           }
         }
         break;
@@ -2324,6 +2324,63 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendTouch(_sessionHandle, seq: _touchSeq, contacts: contacts);
   }
 
+  final Set<int> _heldHardwareVks = <int>{};
+  final Map<int, WinKeySpec> _hardwareSubstitutedKeys = <int, WinKeySpec>{};
+
+  void sendHardwareKey(
+    WinKeySpec key,
+    bool isDown, {
+    int metaState = 0,
+  }) {
+    final resolved = _resolveHardwareKeySubstitution(
+      key,
+      isDown: isDown,
+      metaState: metaState,
+    );
+    if (isDown) {
+      _heldHardwareVks.add(resolved.vk);
+    } else {
+      _heldHardwareVks.remove(resolved.vk);
+    }
+    sendKey(resolved, isDown);
+  }
+
+  WinKeySpec _resolveHardwareKeySubstitution(
+    WinKeySpec raw, {
+    required bool isDown,
+    int metaState = 0,
+  }) {
+    if (!isDown) {
+      return _hardwareSubstitutedKeys.remove(raw.vk) ?? raw;
+    }
+    final s = _settings;
+    WinKeySpec? substituted;
+    // Right Ctrl -> Win
+    if (s.keySubRightCtrlToWin && raw.vk == WinKeys.rCtrl.vk) {
+      substituted = WinKeys.lWin;
+    } else if (s.keySubRightAltToEsc && raw.vk == WinKeys.rAlt.vk) {
+      // Right Alt -> Esc
+      substituted = WinKeys.esc;
+    } else if (s.keySubAltCapsToTab && raw.vk == WinKeys.capsLock.vk) {
+      // Alt + Caps -> Alt + Tab
+      final altHeld =
+          _heldHardwareVks.contains(WinKeys.lAlt.vk) ||
+          _heldHardwareVks.contains(WinKeys.rAlt.vk) ||
+          _a11yHeldVks.contains(WinKeys.lAlt.vk) ||
+          _a11yHeldVks.contains(WinKeys.rAlt.vk) ||
+          (metaState & 0x02 /* META_ALT_ON */) != 0 ||
+          HardwareKeyboard.instance.isAltPressed;
+      if (altHeld) {
+        substituted = WinKeys.tab;
+      }
+    }
+    if (substituted != null) {
+      _hardwareSubstitutedKeys[raw.vk] = substituted;
+      return substituted;
+    }
+    return raw;
+  }
+
   void sendKey(WinKeySpec key, bool isDown) {
     if (_viewOnly || _sessionHandle == null) return;
     engine.sendKey(
@@ -2389,6 +2446,8 @@ class RemoteSessionController extends ChangeNotifier {
   void releaseHeldKeys() {
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
+    _heldHardwareVks.clear();
+    _hardwareSubstitutedKeys.clear();
     if (_sessionHandle != null) {
       engine.releaseHeldInput(_sessionHandle, includeKeys: true);
     }
