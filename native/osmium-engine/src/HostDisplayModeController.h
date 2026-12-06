@@ -128,7 +128,8 @@ namespace osmium
         bool SwitchToExclusiveVirtualTopologyLocked(
             const std::wstring& vddDeviceName,
             int32_t targetWidth,
-            int32_t targetHeight);
+            int32_t targetHeight,
+            int32_t targetRefreshHz);
         bool RestoreSavedTopologyLocked();
         bool RestorePhysicalDevModeLocked();
         void RestoreSavedDpiScalesLocked();
@@ -158,6 +159,7 @@ namespace osmium
 
         int32_t m_AppliedWidth = 0;
         int32_t m_AppliedHeight = 0;
+        int32_t m_AppliedRefreshHz = 0;
         int32_t m_AppliedScalePercent = 0;
     };
 }

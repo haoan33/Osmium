@@ -44,6 +44,7 @@ class MainActivity : FlutterActivity() {
     private var deepLinkSink: EventChannel.EventSink? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var activityResumed = false
+    private var preferredRefreshRateFps = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -245,6 +246,12 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "setPreferredRefreshRate" -> {
+                    val fps = call.argument<Int>("fps") ?: 0
+                    preferredRefreshRateFps = fps
+                    applyPreferredRefreshRate(fps)
+                    result.success(true)
+                }
                 "compressAvatar" -> {
                     val rawBytes = call.argument<ByteArray>("bytes")
                     if (rawBytes == null || rawBytes.isEmpty()) {
@@ -394,6 +401,9 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         activityResumed = true
         ExternalKeyboardBridge.setActivityResumed(true, hasWindowFocus())
+        if (preferredRefreshRateFps > 0) {
+            applyPreferredRefreshRate(preferredRefreshRateFps)
+        }
     }
 
     override fun onPause() {
@@ -406,6 +416,9 @@ class MainActivity : FlutterActivity() {
         super.onWindowFocusChanged(hasFocus)
         ExternalKeyboardBridge.onActivityWindowFocusChanged(hasFocus)
         if (!hasFocus) inputBridge.setGamepadRumble(0, 0)
+        if (hasFocus && preferredRefreshRateFps > 0) {
+            applyPreferredRefreshRate(preferredRefreshRateFps)
+        }
         if (hasFocus && pointerCaptureDesired) {
             applyPointerCaptureOnTarget()
         } else if (!hasFocus && pointerCaptureActive) {
@@ -418,6 +431,56 @@ class MainActivity : FlutterActivity() {
         pointerCaptureActive = hasCapture
         if (!hasCapture) {
             inputBridge.releaseCapturedMouseButtons()
+        }
+    }
+
+    private fun applyPreferredRefreshRate(targetFps: Int) {
+        surfaceBridge?.setTargetFrameRate(targetFps)
+        try {
+            val lp = window.attributes
+            if (targetFps <= 0) {
+                lp.preferredRefreshRate = 0f
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    lp.preferredDisplayModeId = 0
+                }
+                window.attributes = lp
+                return
+            }
+
+            val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && currentDisplay != null) {
+                val curMode = currentDisplay.mode
+                val sameSizeModes = currentDisplay.supportedModes.filter {
+                    it.physicalWidth == curMode.physicalWidth &&
+                        it.physicalHeight == curMode.physicalHeight
+                }
+                val candidates = if (sameSizeModes.isNotEmpty()) {
+                    sameSizeModes
+                } else {
+                    currentDisplay.supportedModes.toList()
+                }
+                val desired = targetFps.toFloat()
+                // Prefer the lowest mode >= desired (exact cadence match, e.g. 120Hz for 120fps);
+                // otherwise pick the highest available refresh mode (e.g. 144Hz for 144/240fps).
+                val bestMode = candidates
+                    .filter { it.refreshRate >= desired - 0.5f }
+                    .minByOrNull { it.refreshRate }
+                    ?: candidates.maxByOrNull { it.refreshRate }
+                if (bestMode != null) {
+                    lp.preferredDisplayModeId = bestMode.modeId
+                    lp.preferredRefreshRate = bestMode.refreshRate
+                    window.attributes = lp
+                    return
+                }
+            }
+            lp.preferredRefreshRate = targetFps.toFloat()
+            window.attributes = lp
+        } catch (_: Exception) {
         }
     }
 

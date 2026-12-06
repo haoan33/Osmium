@@ -1,5 +1,6 @@
 package com.osmium.osmium_mobile
 
+import android.os.Build
 import android.view.Surface
 import io.flutter.view.TextureRegistry
 
@@ -10,6 +11,7 @@ class VideoSurfaceBridge(
     private var producer: TextureRegistry.SurfaceProducer? = null
     private var currentSurfaceHandle: Long = 0L
     private var boundSurface: Surface? = null
+    private var targetFrameRateHz: Float = 0f
 
     companion object {
         init {
@@ -19,6 +21,38 @@ class VideoSurfaceBridge(
 
     private external fun nativeRegisterSurface(surface: Surface): Long
     private external fun nativeUnregisterSurface(handleId: Long)
+
+    fun setTargetFrameRate(fps: Int) {
+        targetFrameRateHz = if (fps > 0) fps.coerceIn(30, 240).toFloat() else 0f
+        boundSurface?.let { applySurfaceFrameRate(it) }
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface) {
+        if (!surface.isValid) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    targetFrameRateHz,
+                    if (targetFrameRateHz > 0f) {
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    } else {
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                    },
+                    Surface.CHANGE_FRAME_RATE_ALWAYS
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                surface.setFrameRate(
+                    targetFrameRateHz,
+                    if (targetFrameRateHz > 0f) {
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE
+                    } else {
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+                    }
+                )
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     fun createSurface(width: Int, height: Int): Map<String, Long> {
         destroySurface()
@@ -47,6 +81,7 @@ class VideoSurfaceBridge(
         val surf = prod.surface
         if (surf.isValid) {
             boundSurface = surf
+            applySurfaceFrameRate(surf)
             currentSurfaceHandle = nativeRegisterSurface(surf)
             onSurfaceHandleChanged(currentSurfaceHandle)
         }

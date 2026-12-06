@@ -215,7 +215,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     ('720p', 1280, 720),
     ('1080p', 1920, 1080),
     ('2K', 2560, 1440),
-    ('4K', 3840, 2160),
+    ('原画', 0, 0),
   ];
   static const _scalePresets = <int>[0, 100, 125, 150, 175, 200, 225, 250];
 
@@ -1862,7 +1862,6 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ],
                                 MiuixOverlayDropdownPreference(
                                   title: '画质',
-                                  summary: '仅调整清晰度，保持当前屏幕比例不变',
                                   startAction: const OsmiumPrefIcon(
                                     Icons.hd_outlined,
                                   ),

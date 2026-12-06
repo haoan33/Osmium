@@ -348,6 +348,15 @@ class PlatformBridge {
     } catch (_) {}
   }
 
+  Future<void> setPreferredRefreshRate(int fps) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('setPreferredRefreshRate', {
+        'fps': fps,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> setMicrophoneAudioSession(bool enabled) async {
     if (!Platform.isIOS) return true;
     try {

@@ -570,6 +570,7 @@ class RemoteSessionController extends ChangeNotifier {
 
     unawaited(WakelockPlus.enable().catchError((_) {}));
     unawaited(platformBridge.setImmersiveMode(true));
+    unawaited(platformBridge.setPreferredRefreshRate(_settings.desiredFps));
 
     // Generate 16-byte session token & uppercase hex sessionId (matches Osmium C# Convert.ToHexString)
     final rng = Random.secure();
@@ -1110,8 +1111,12 @@ class RemoteSessionController extends ChangeNotifier {
       _setPhase(SessionPhase.startingStream, '正在启动硬件低延迟解码');
       // Create the native texture in parallel with authentication.
       preSurfaceFuture = platformBridge.createSurface(
-        width: effectiveSettings.desiredWidth,
-        height: effectiveSettings.desiredHeight,
+        width: effectiveSettings.desiredWidth > 0
+            ? effectiveSettings.desiredWidth
+            : 1920,
+        height: effectiveSettings.desiredHeight > 0
+            ? effectiveSettings.desiredHeight
+            : 1080,
       );
 
       engine.setTransportKcpEnabled(
@@ -2485,7 +2490,10 @@ class RemoteSessionController extends ChangeNotifier {
     if (updateDisplayMode) {
       _sendDisplayMode(explicitScaleChange: explicitScaleChange);
     }
-    if (updateVideo) _sendVideoParams(onRelay: _isVideoOnRelay);
+    if (updateVideo) {
+      unawaited(platformBridge.setPreferredRefreshRate(next.desiredFps));
+      _sendVideoParams(onRelay: _isVideoOnRelay);
+    }
     notifyListeners();
   }
 
@@ -2868,6 +2876,7 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     await restoreOrientation;
+    await platformBridge.setPreferredRefreshRate(0);
     await platformBridge.setImmersiveMode(false);
     try {
       await WakelockPlus.disable();

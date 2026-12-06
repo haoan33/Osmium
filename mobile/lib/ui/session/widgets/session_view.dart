@@ -360,40 +360,32 @@ class _SessionViewState extends State<SessionView>
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // The video and its gesture surface share the area beside the dock.
+          // The video and its gesture surface always fill the viewport; the
+          // docked side rail overlays on top when expanded without shrinking it.
           Positioned.fill(
-            right: isLandscape ? railExtent : 0,
-            bottom: isLandscape ? 0 : railExtent,
-            child: MediaQuery.removePadding(
-              context: context,
-              removeRight: railRightInset > 0,
-              removeBottom: railBottomInset > 0,
-              child: ClipRect(
-                child: TouchControlLayer(
-                  controller: widget.controller,
-                  signals: widget.signals,
-                  videoReveal: _videoReveal,
-                  controlMode: settings.controlMode,
-                  displayMode: settings.displayMode,
-                  devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-                  sensitivity: settings.cursorSensitivity,
-                  cursorScale: settings.cursorScale,
-                  magnifierEnabled: settings.precisionMagnifierEnabled,
-                  showPrecisionDock: settings.precisionDockEnabled,
-                  precisionDockBoundsKey: _precisionDockBoundsKey,
-                  pinchZoomEnabled: settings.pinchZoomEnabled,
-                  enableHaptics: settings.enableHaptics,
-                  onUserInteraction: () {},
-                  keyboardBar: _keyboardBar,
-                ),
+            child: ClipRect(
+              child: TouchControlLayer(
+                controller: widget.controller,
+                signals: widget.signals,
+                videoReveal: _videoReveal,
+                controlMode: settings.controlMode,
+                displayMode: settings.displayMode,
+                devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+                sensitivity: settings.cursorSensitivity,
+                cursorScale: settings.cursorScale,
+                magnifierEnabled: settings.precisionMagnifierEnabled,
+                showPrecisionDock: settings.precisionDockEnabled,
+                precisionDockBoundsKey: _precisionDockBoundsKey,
+                pinchZoomEnabled: settings.pinchZoomEnabled,
+                enableHaptics: settings.enableHaptics,
+                onUserInteraction: () {},
+                keyboardBar: _keyboardBar,
               ),
             ),
           ),
 
           // Virtual touch buttons drawn over the picture (#11)
           Positioned.fill(
-            right: isLandscape ? railExtent : 0,
-            bottom: isLandscape ? 0 : railExtent,
             child: TouchKeyOverlay(
               controller: widget.controller,
               buttons: widget.touchButtons,

@@ -154,15 +154,34 @@ class OsmiumSettings {
   /// Bitrate ceiling sent to the host. In auto mode it follows resolution and
   /// frame rate (same table as the desktop client); the host's congestion
   /// control then adapts below it to what the link carries.
-  int get streamBitrateKbps => (autoBitrate
-          ? recommendedBitrateKbps(
-              desiredWidth,
-              desiredHeight,
-              desiredFps,
-              yuv444: enableYuv444,
-            )
-          : desiredBitrateKbps)
-      .clamp(1000, maxBitrateKbps);
+  int get streamBitrateKbps {
+    if (!autoBitrate) {
+      return desiredBitrateKbps.clamp(1000, maxBitrateKbps);
+    }
+    final bool isOriginal = desiredWidth <= 0 || desiredHeight <= 0;
+    final int refW;
+    final int refH;
+    if (isOriginal) {
+      if (displayResolutionMode == 2 &&
+          customHostWidth > 0 &&
+          customHostHeight > 0) {
+        refW = customHostWidth;
+        refH = customHostHeight;
+      } else {
+        refW = 3840;
+        refH = 2160;
+      }
+    } else {
+      refW = desiredWidth;
+      refH = desiredHeight;
+    }
+    return recommendedBitrateKbps(
+      refW,
+      refH,
+      desiredFps,
+      yuv444: enableYuv444,
+    ).clamp(1000, maxBitrateKbps);
+  }
 
   static int recommendedBitrateKbps(
     int width,
@@ -379,6 +398,11 @@ class OsmiumSettings {
         (json['matchClientResolution'] == true ? 1 : 0);
     final clampedMode = savedMode.clamp(0, 2);
     final savedScale = (json['displayScalePercent'] as num?)?.toInt() ?? 150;
+    final rawDesiredW = (json['desiredWidth'] as num?)?.toInt() ?? 1920;
+    final rawDesiredH = (json['desiredHeight'] as num?)?.toInt() ?? 1080;
+    final isLegacy4k = rawDesiredW >= 3840 && rawDesiredH >= 2160;
+    final resolvedDesiredW = isLegacy4k ? 0 : rawDesiredW;
+    final resolvedDesiredH = isLegacy4k ? 0 : rawDesiredH;
 
     return OsmiumSettings(
       controlMode: enumAt(
@@ -405,8 +429,8 @@ class OsmiumSettings {
       externalKeyboardShortcutForwarding:
           json['externalKeyboardShortcutForwarding'] == true,
       enableHaptics: json['enableHaptics'] != false,
-      desiredWidth: (json['desiredWidth'] as num?)?.toInt() ?? 1920,
-      desiredHeight: (json['desiredHeight'] as num?)?.toInt() ?? 1080,
+      desiredWidth: resolvedDesiredW,
+      desiredHeight: resolvedDesiredH,
       matchClientResolution: clampedMode == 1,
       displayResolutionMode: clampedMode,
       customHostWidth: (json['customHostWidth'] as num?)?.toInt() ?? 0,

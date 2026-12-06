@@ -641,16 +641,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                       : (!_a11yStatus.canFilterKeyEvents
                             ? '无障碍已连接但未获得按键过滤权限 · 请关闭重开无障碍'
                             : (s.externalKeyboardShortcutForwarding
-                                  ? (_a11yStatus.a11yInterceptedCount > 0 &&
-                                            _a11yStatus.lastKeyLabel.isNotEmpty
-                                        ? '无障碍已连接 · 系统层已拦截 ${_a11yStatus.a11yInterceptedCount} 次（${_a11yStatus.lastKeyLabel}）'
-                                        : (_a11yStatus.activityFallbackCount >
-                                                      0 &&
-                                                  _a11yStatus
-                                                      .lastKeyLabel
-                                                      .isNotEmpty
-                                              ? '无障碍已连接 · 仅应用层收到 ${_a11yStatus.activityFallbackCount} 次（${_a11yStatus.lastKeyLabel}）'
-                                              : '无障碍已连接（系统按键过滤就绪）· 拦截 Win / Alt+Tab / Ctrl+Space / Esc'))
+                                  ? '无障碍已连接 · 拦截 Win / Alt+Tab / Ctrl+Space / Esc'
                                   : '无障碍已连接 · 当前未启用'))),
             statusAccent: _a11yServiceEnabled &&
                 _a11yStatus.serviceConnected &&
@@ -751,7 +742,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
       (1280, 720, '720P'),
       (1920, 1080, '1080P'),
       (2560, 1440, '2K'),
-      (3840, 2160, '4K'),
+      (0, 0, '原画'),
     ];
     const scaleOptions = <int>[0, 100, 125, 150, 175, 200, 225, 250];
     const fps = OsmiumConstants.fpsPresets;
@@ -959,7 +950,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
               ),
             ),
         ],
-        // 2. 画质（保持当前分辨率比例不变，仅调整清晰度上限）
+        // 2. 画质（720P / 1080P / 2K / 原画）
         _LabeledRow(
           label: '画质',
           child: _Segmented(
@@ -973,18 +964,6 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                 desiredWidth: qualityTiers[i].$1,
                 desiredHeight: qualityTiers[i].$2,
               ),
-            ),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(bottom: 4),
-          child: Text(
-            '保持当前画面比例不变，仅调整视频清晰度',
-            style: TextStyle(
-              fontFamily: OsmiumTheme.fontFamily,
-              fontSize: 11,
-              height: 1.3,
-              color: Colors.white.withValues(alpha: 0.45),
             ),
           ),
         ),

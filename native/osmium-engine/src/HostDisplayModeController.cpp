@@ -508,8 +508,22 @@ namespace osmium
 
             const int32_t hz = static_cast<int32_t>(dm.dmDisplayFrequency);
             if (hz >= 59) score += 2000;
-            if (hasCur && hz == static_cast<int32_t>(cur.dmDisplayFrequency)) score += 1200;
-            score += std::max(0, 1000 - std::abs(hz - idealHz) * 8);
+            if (idealHz > 60)
+            {
+                if (hz >= idealHz)
+                {
+                    score += 2400 - std::min(1200, (hz - idealHz) * 8);
+                }
+                else
+                {
+                    score += std::max(0, 1800 - (idealHz - hz) * 16);
+                }
+            }
+            else
+            {
+                if (hasCur && hz == static_cast<int32_t>(cur.dmDisplayFrequency)) score += 1200;
+                score += std::max(0, 1000 - std::abs(hz - idealHz) * 8);
+            }
 
             if (!found || score > bestScore)
             {
@@ -706,7 +720,8 @@ namespace osmium
     bool HostDisplayModeController::SwitchToExclusiveVirtualTopologyLocked(
         const std::wstring& vddDeviceName,
         int32_t targetWidth,
-        int32_t targetHeight)
+        int32_t targetHeight,
+        int32_t targetRefreshHz)
     {
         if (vddDeviceName.empty()) return false;
 
@@ -808,22 +823,24 @@ namespace osmium
         m_TopologyModified = true;
         Sleep(260);
 
-        // Verify virtual display settled at the requested dimensions; enforce via ChangeDisplaySettingsExW if needed.
+        // Verify virtual display settled at the requested dimensions & refresh rate; enforce via ChangeDisplaySettingsExW if needed.
+        const int32_t desiredHz = std::clamp(targetRefreshHz > 0 ? targetRefreshHz : 60, 30, 240);
         DEVMODEW cur{};
         if (QueryCurrentDevMode(vddDeviceName, cur) &&
             (static_cast<int32_t>(cur.dmPelsWidth) != targetWidth ||
-             static_cast<int32_t>(cur.dmPelsHeight) != targetHeight))
+             static_cast<int32_t>(cur.dmPelsHeight) != targetHeight ||
+             static_cast<int32_t>(cur.dmDisplayFrequency) < desiredHz))
         {
             DEVMODEW mode{};
-            if (FindBestNativeMode(vddDeviceName, targetWidth, targetHeight, 60, mode))
+            if (FindBestNativeMode(vddDeviceName, targetWidth, targetHeight, desiredHz, mode))
             {
                 ApplyPhysicalDevMode(vddDeviceName, mode);
                 WaitForPhysicalDimensions(vddDeviceName, targetWidth, targetHeight);
             }
         }
 
-        OSM_LOG_INFO("Switched Windows display topology to exclusive virtual display %ls (%dx%d)",
-                     vddDeviceName.c_str(), targetWidth, targetHeight);
+        OSM_LOG_INFO("Switched Windows display topology to exclusive virtual display %ls (%dx%d@%dHz)",
+                     vddDeviceName.c_str(), targetWidth, targetHeight, desiredHz);
         return true;
     }
 
@@ -943,6 +960,7 @@ namespace osmium
                 m_VirtualDeviceName.clear();
                 m_AppliedWidth = 0;
                 m_AppliedHeight = 0;
+                m_AppliedRefreshHz = 0;
             }
             return false;
         }
@@ -973,6 +991,7 @@ namespace osmium
             m_Backend = ActiveBackend::None;
             m_AppliedWidth = 0;
             m_AppliedHeight = 0;
+            m_AppliedRefreshHz = 0;
         }
         return true;
     }
@@ -1077,6 +1096,7 @@ namespace osmium
             m_Backend = ActiveBackend::None;
             m_AppliedWidth = 0;
             m_AppliedHeight = 0;
+            m_AppliedRefreshHz = 0;
 
             res.status = changed
                              ? HostDisplayMatchStatus::Restored
@@ -1092,11 +1112,30 @@ namespace osmium
         targetHeight = std::clamp(targetHeight, 320, 4320) & ~1;
         targetRefreshHz = std::clamp(targetRefreshHz > 0 ? targetRefreshHz : 60, 30, 240);
 
-        // Fast path: same mode & dimensions already active -> only update Windows DPI scaling if changed.
+        // Fast path: same mode & dimensions already active and current refresh rate
+        // already satisfies targetRefreshHz -> only update Windows DPI scaling if changed.
+        bool refreshNeedsUpgrade = false;
+        if (m_Backend == ActiveBackend::Virtual && targetRefreshHz > m_AppliedRefreshHz)
+        {
+            refreshNeedsUpgrade = true;
+        }
+        else if (m_Backend == ActiveBackend::Physical &&
+                 targetRefreshHz > m_AppliedRefreshHz &&
+                 !m_OriginalGdiDeviceName.empty())
+        {
+            DEVMODEW candidateMode{};
+            if (FindBestNativeMode(m_OriginalGdiDeviceName, targetWidth, targetHeight, targetRefreshHz, candidateMode) &&
+                static_cast<int32_t>(candidateMode.dmDisplayFrequency) > m_AppliedRefreshHz)
+            {
+                refreshNeedsUpgrade = true;
+            }
+        }
+
         if (m_Backend != ActiveBackend::None &&
             m_RequestedMode == mode &&
             m_AppliedWidth == targetWidth &&
-            m_AppliedHeight == targetHeight)
+            m_AppliedHeight == targetHeight &&
+            !refreshNeedsUpgrade)
         {
             const std::wstring activeGdi =
                 (m_Backend == ActiveBackend::Virtual) ? m_VirtualDeviceName : m_OriginalGdiDeviceName;
@@ -1148,7 +1187,8 @@ namespace osmium
             const bool alreadyTarget =
                 QueryCurrentDevMode(m_OriginalGdiDeviceName, cur) &&
                 static_cast<int32_t>(cur.dmPelsWidth) == targetWidth &&
-                static_cast<int32_t>(cur.dmPelsHeight) == targetHeight;
+                static_cast<int32_t>(cur.dmPelsHeight) == targetHeight &&
+                cur.dmDisplayFrequency == nativeMode.dmDisplayFrequency;
 
             bool switchedPhysical = false;
             if (alreadyTarget)
@@ -1187,6 +1227,7 @@ namespace osmium
                 m_RequestedMode = mode;
                 m_AppliedWidth = targetWidth;
                 m_AppliedHeight = targetHeight;
+                m_AppliedRefreshHz = static_cast<int32_t>(nativeMode.dmDisplayFrequency);
 
                 res.status = HostDisplayMatchStatus::AppliedPhysical;
                 res.topologyOrModeChanged = !alreadyTarget || exitedVirtual;
@@ -1242,8 +1283,16 @@ namespace osmium
         }
 
         OsmiumVirtualDisplayInfo vddInfo{};
-        const int vddHz = std::clamp(targetRefreshHz, 30, 144);
-        if (!vdd.PlugDisplay(targetWidth, targetHeight, vddHz, 0, 0, vddInfo))
+        // Plug virtual display at >=144Hz (up to 240Hz) so switching 60/90/120/144 FPS never gets
+        // clamped to 60Hz by HostCapture::GetRefreshRate() or requires re-plugging the display.
+        int vddHz = std::clamp(std::max(targetRefreshHz, 144), 60, 240);
+        bool plugged = vdd.PlugDisplay(targetWidth, targetHeight, vddHz, 0, 0, vddInfo);
+        if (!plugged && vddHz > targetRefreshHz)
+        {
+            vddHz = std::clamp(targetRefreshHz, 30, 240);
+            plugged = vdd.PlugDisplay(targetWidth, targetHeight, vddHz, 0, 0, vddInfo);
+        }
+        if (!plugged)
         {
             OSM_LOG_ERROR("VirtualDisplayManager::PlugDisplay(%dx%d@%dHz) failed for client resolution match",
                           targetWidth, targetHeight, vddHz);
@@ -1259,7 +1308,7 @@ namespace osmium
         m_VirtualDeviceName = Utf8ToWide(vddInfo.deviceName);
 
         // Switch Windows display topology to exclusive virtual display (hide/deactivate physical monitors).
-        if (!SwitchToExclusiveVirtualTopologyLocked(m_VirtualDeviceName, targetWidth, targetHeight))
+        if (!SwitchToExclusiveVirtualTopologyLocked(m_VirtualDeviceName, targetWidth, targetHeight, vddHz))
         {
             OSM_LOG_WARN("Exclusive virtual display topology switch did not complete; keeping virtual display active");
         }
@@ -1280,6 +1329,7 @@ namespace osmium
         m_RequestedMode = mode;
         m_AppliedWidth = targetWidth;
         m_AppliedHeight = targetHeight;
+        m_AppliedRefreshHz = vddHz;
 
         OSM_LOG_INFO("Activated exclusive virtual display %ls (slot=%u, idx=%d, %dx%d@%dHz, dpi=%d%%)",
                      m_VirtualDeviceName.c_str(),
@@ -1340,6 +1390,7 @@ namespace osmium
         m_SavedDpiScales.clear();
         m_AppliedWidth = 0;
         m_AppliedHeight = 0;
+        m_AppliedRefreshHz = 0;
         m_AppliedScalePercent = 0;
         m_Backend = ActiveBackend::None;
         m_RequestedMode = proto::DisplayResolutionMode::FollowHost;
