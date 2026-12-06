@@ -5,13 +5,17 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
+import android.view.inputmethod.InputMethodManager
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Coordinates between MainActivity, Flutter's InputCaptureBridge, and
@@ -21,17 +25,25 @@ import java.util.concurrent.atomic.AtomicBoolean
  * overlay blocking it.
  */
 object ExternalKeyboardBridge {
+    private data class InterceptRecord(
+        val elapsedMs: Long,
+        val eventTimeMs: Long
+    )
+
     private val serviceConnected = AtomicBoolean(false)
     private val activityResumed = AtomicBoolean(false)
+    private val activityWindowFocused = AtomicBoolean(false)
     private val otherAppInForeground = AtomicBoolean(false)
     private val sessionInterceptActive = AtomicBoolean(false)
+    private val interceptedCount = AtomicLong(0)
 
     private val lock = Any()
     private var inputBridge: InputCaptureBridge? = null
+    private var lastInterceptedSummary: String = ""
     private val heldKeys = HashSet<Long>()
-    // Tracks recently intercepted (keyCode, scanCode, action -> elapsedRealtimeMs)
+    // Tracks recently intercepted (keyCode, scanCode, action -> InterceptRecord)
     // so MainActivity.dispatchKeyEvent drops any ROM-leaked duplicate before Flutter sees it.
-    private val recentIntercepted = HashMap<Long, Long>()
+    private val recentIntercepted = HashMap<Long, InterceptRecord>()
 
     fun attachInputBridge(bridge: InputCaptureBridge?) {
         synchronized(lock) {
@@ -41,9 +53,35 @@ object ExternalKeyboardBridge {
 
     fun isServiceConnected(): Boolean = serviceConnected.get()
 
-    fun isServiceEnabled(context: Context): Boolean {
-        if (serviceConnected.get()) return true
+    fun isServiceEnabledInSettings(context: Context): Boolean {
+        try {
+            val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+            if (am != null) {
+                val expectedServiceId = ComponentName(
+                    context,
+                    OsmiumKeyboardAccessibilityService::class.java
+                )
+                val running = am.getEnabledAccessibilityServiceList(
+                    AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+                )
+                if (running.any { info ->
+                        val si = info.resolveInfo?.serviceInfo ?: return@any false
+                        si.packageName == expectedServiceId.packageName &&
+                            si.name == expectedServiceId.className
+                    }) {
+                    return true
+                }
+            }
+        } catch (_: Exception) {
+        }
+
         return try {
+            val masterEnabled = Settings.Secure.getInt(
+                context.contentResolver,
+                Settings.Secure.ACCESSIBILITY_ENABLED,
+                0
+            ) == 1
+            if (!masterEnabled) return false
             val enabled = Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
@@ -59,24 +97,56 @@ object ExternalKeyboardBridge {
         }
     }
 
-    fun setActivityResumed(resumed: Boolean) {
+    fun isServiceEnabled(context: Context): Boolean {
+        return serviceConnected.get() || isServiceEnabledInSettings(context)
+    }
+
+    fun getStatusMap(context: Context): Map<String, Any> {
+        val summary = synchronized(lock) { lastInterceptedSummary }
+        return mapOf(
+            "enabledInSettings" to isServiceEnabledInSettings(context),
+            "serviceConnected" to serviceConnected.get(),
+            "shouldIntercept" to shouldInterceptNow(),
+            "interceptedCount" to interceptedCount.get(),
+            "lastKeyLabel" to summary
+        )
+    }
+
+    fun setActivityResumed(resumed: Boolean, windowFocused: Boolean = activityWindowFocused.get()) {
         val prev = activityResumed.getAndSet(resumed)
+        activityWindowFocused.set(windowFocused)
         if (resumed) {
-            otherAppInForeground.set(false)
+            if (windowFocused) {
+                otherAppInForeground.set(false)
+            }
         } else if (prev) {
             releaseAllHeldKeys()
         }
     }
 
     fun onActivityWindowFocusChanged(hasFocus: Boolean) {
+        activityWindowFocused.set(hasFocus)
         if (hasFocus) {
             otherAppInForeground.set(false)
-        } else if (!activityResumed.get()) {
+        } else {
             releaseAllHeldKeys()
         }
     }
 
-    fun setSessionInterceptActive(active: Boolean) {
+    fun setSessionInterceptActive(
+        active: Boolean,
+        resumed: Boolean? = null,
+        hasWindowFocus: Boolean? = null
+    ) {
+        if (resumed != null) {
+            activityResumed.set(resumed)
+        }
+        if (hasWindowFocus != null) {
+            activityWindowFocused.set(hasWindowFocus)
+            if (hasWindowFocus) {
+                otherAppInForeground.set(false)
+            }
+        }
         val prev = sessionInterceptActive.getAndSet(active)
         if (prev && !active) {
             releaseAllHeldKeys()
@@ -96,15 +166,26 @@ object ExternalKeyboardBridge {
         bridge?.emitAccessibilityServiceState(false)
     }
 
-    internal fun onForegroundPackageChanged(ownPackage: String, activePackage: String?) {
+    internal fun onForegroundPackageChanged(
+        ownPackage: String,
+        activePackage: String?,
+        imePackages: Set<String> = emptySet()
+    ) {
         if (activePackage.isNullOrEmpty()) return
         if (activePackage == ownPackage) {
             otherAppInForeground.set(false)
             return
         }
-        // Ignore transient system bars / volume / IME host packages while our Activity is still resumed;
-        // real app switches will also trigger MainActivity.onPause().
-        if (activePackage == "com.android.systemui" || activePackage == "android") {
+        // Ignore transient system bars / volume / IME host packages while our Activity
+        // still owns window focus; real app switches also drop MainActivity window focus
+        // and trigger MainActivity.onPause().
+        if (activePackage == "com.android.systemui" ||
+            activePackage == "android" ||
+            imePackages.contains(activePackage)
+        ) {
+            return
+        }
+        if (activityResumed.get() && activityWindowFocused.get()) {
             return
         }
         otherAppInForeground.set(true)
@@ -113,6 +194,7 @@ object ExternalKeyboardBridge {
 
     fun shouldInterceptNow(): Boolean {
         return activityResumed.get() &&
+            activityWindowFocused.get() &&
             sessionInterceptActive.get() &&
             !otherAppInForeground.get()
     }
@@ -136,22 +218,29 @@ object ExternalKeyboardBridge {
         val key = dedupToken(event.keyCode, event.scanCode, event.action)
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
-            val ts = recentIntercepted[key] ?: return false
-            if (now - ts <= 150L) {
+            val rec = recentIntercepted[key] ?: return false
+            val age = now - rec.elapsedMs
+            if (age <= 150L && (rec.eventTimeMs == event.eventTime || age <= 35L)) {
+                recentIntercepted.remove(key)
                 return true
             }
-            recentIntercepted.remove(key)
+            if (age > 150L) {
+                recentIntercepted.remove(key)
+            }
             return false
         }
     }
 
-    private fun recordIntercepted(keyCode: Int, scanCode: Int, action: Int) {
+    private fun recordIntercepted(keyCode: Int, scanCode: Int, action: Int, eventTimeMs: Long) {
         val now = SystemClock.elapsedRealtime()
         synchronized(lock) {
             if (recentIntercepted.size > 64) {
-                recentIntercepted.entries.removeIf { now - it.value > 250L }
+                recentIntercepted.entries.removeIf { now - it.value.elapsedMs > 250L }
             }
-            recentIntercepted[dedupToken(keyCode, scanCode, action)] = now
+            recentIntercepted[dedupToken(keyCode, scanCode, action)] = InterceptRecord(
+                elapsedMs = now,
+                eventTimeMs = eventTimeMs
+            )
         }
     }
 
@@ -162,23 +251,18 @@ object ExternalKeyboardBridge {
     }
 
     /**
-     * Fallback invoked from [MainActivity.dispatchKeyEvent] for system/meta/escape keys
-     * that a tablet ROM delivers directly to the Activity instead of routing through
-     * AccessibilityService.onKeyEvent.
+     * Fallback invoked from [MainActivity.dispatchKeyEvent] and
+     * [MainActivity.dispatchKeyShortcutEvent] for keys or shortcuts that a tablet ROM
+     * delivers directly to the Activity instead of routing through AccessibilityService.onKeyEvent.
      */
     fun handleActivityKeyEventFallback(event: KeyEvent): Boolean {
-        if (!shouldInterceptNow()) return false
-        val kc = event.keyCode
-        val sc = event.scanCode
-        val isSpecialSystemKey =
-            sc == 125 || sc == 126 || sc == 1 ||
-            kc == KeyEvent.KEYCODE_META_LEFT ||
-            kc == KeyEvent.KEYCODE_META_RIGHT ||
-            kc == KeyEvent.KEYCODE_SEARCH ||
-            kc == KeyEvent.KEYCODE_ASSIST ||
-            kc == KeyEvent.KEYCODE_ESCAPE ||
-            (kc == KeyEvent.KEYCODE_BACK && sc == 1)
-        if (!isSpecialSystemKey) return false
+        if (!shouldInterceptNow()) {
+            if (event.action != KeyEvent.ACTION_UP) return false
+            val hasHeld = synchronized(lock) {
+                heldKeys.contains(heldToken(event.keyCode, event.scanCode))
+            }
+            if (!hasHeld) return false
+        }
         return forwardExternalKeyEvent(event, fromAccessibility = false)
     }
 
@@ -189,6 +273,10 @@ object ExternalKeyboardBridge {
         }
 
         val isDown = action == KeyEvent.ACTION_DOWN
+        if (isDown && (event.flags and KeyEvent.FLAG_CANCELED) != 0) {
+            return false
+        }
+
         val keyCode = event.keyCode
         val scanCode = event.scanCode
 
@@ -196,7 +284,7 @@ object ExternalKeyboardBridge {
             return false
         }
 
-        if (!isForwardablePcKey(keyCode, scanCode)) {
+        if (!isForwardablePcKey(event)) {
             return false
         }
 
@@ -208,7 +296,13 @@ object ExternalKeyboardBridge {
                 val token = heldToken(keyCode, scanCode)
                 val wasHeld = synchronized(lock) { heldKeys.remove(token) }
                 if (wasHeld && bridge != null) {
-                    bridge.emitAccessibilityKey(keyCode, scanCode, isDown = false, isRepeat = false)
+                    bridge.emitAccessibilityKey(
+                        keyCode = keyCode,
+                        scanCode = scanCode,
+                        isDown = false,
+                        isRepeat = false,
+                        metaState = event.metaState
+                    )
                 }
             }
             return false
@@ -218,7 +312,8 @@ object ExternalKeyboardBridge {
             keyCode = keyCode,
             scanCode = scanCode,
             isDown = isDown,
-            isRepeat = isDown && event.repeatCount > 0
+            isRepeat = isDown && event.repeatCount > 0,
+            metaState = event.metaState
         )
         if (!emitted) {
             return false
@@ -231,9 +326,16 @@ object ExternalKeyboardBridge {
             } else {
                 heldKeys.remove(token)
             }
+            if (isDown && event.repeatCount == 0) {
+                val via = if (fromAccessibility) "a11y" else "activity"
+                lastInterceptedSummary = "${KeyEvent.keyCodeToString(keyCode)} (scan=$scanCode, $via)"
+            }
+        }
+        if (isDown && event.repeatCount == 0) {
+            interceptedCount.incrementAndGet()
         }
         if (fromAccessibility) {
-            recordIntercepted(keyCode, scanCode, action)
+            recordIntercepted(keyCode, scanCode, action, event.eventTime)
         }
         return true
     }
@@ -252,10 +354,10 @@ object ExternalKeyboardBridge {
     }
 
     private fun isExternalPhysicalKeyboardEvent(event: KeyEvent): Boolean {
-        // Never intercept soft/virtual keyboard events.
+        // Never intercept soft/virtual on-screen keyboard events.
         if ((event.flags and KeyEvent.FLAG_SOFT_KEYBOARD) != 0) return false
         val deviceId = event.deviceId
-        if (deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD) return false
+        if (deviceId == KeyCharacterMap.VIRTUAL_KEYBOARD && event.scanCode == 0) return false
 
         val src = event.source
         val isGamepad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
@@ -265,11 +367,14 @@ object ExternalKeyboardBridge {
 
         val device = InputDevice.getDevice(deviceId)
         if (device != null) {
-            if (device.isVirtual) return false
+            if (device.isVirtual && event.scanCode == 0) return false
             // Accept both KEYBOARD_TYPE_ALPHABETIC and KEYBOARD_TYPE_NON_ALPHABETIC because many
-            // Bluetooth keyboards & tablet magnetic/pogo-pin covers expose Win/Meta, Esc, and F-keys
-            // on a secondary non-alphabetic HID interface.
-            if (device.keyboardType == InputDevice.KEYBOARD_TYPE_NONE && !isKeyboard) {
+            // Bluetooth keyboards & tablet magnetic/pogo-pin covers (e.g., OnePlus Smart Keyboard)
+            // expose Win/Meta, Esc, and F-keys on a secondary non-alphabetic HID interface.
+            if (device.keyboardType == InputDevice.KEYBOARD_TYPE_NONE &&
+                !isKeyboard &&
+                event.scanCode == 0
+            ) {
                 return false
             }
         } else if (!isKeyboard && event.scanCode == 0) {
@@ -278,7 +383,24 @@ object ExternalKeyboardBridge {
         return true
     }
 
-    private fun isForwardablePcKey(keyCode: Int, scanCode: Int): Boolean {
+    private fun isPhysicalKeyboardBackOrHome(event: KeyEvent): Boolean {
+        val scanCode = event.scanCode
+        if (scanCode == 1 || scanCode == 158 || scanCode == 125 || scanCode == 126 || scanCode == 172) {
+            return true
+        }
+        val isKeyboard = (event.source and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD
+        if (!isKeyboard) return false
+        val device = InputDevice.getDevice(event.deviceId)
+        if (device != null && device.keyboardType != InputDevice.KEYBOARD_TYPE_NONE) {
+            return true
+        }
+        return scanCode != 0
+    }
+
+    private fun isForwardablePcKey(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        val scanCode = event.scanCode
+
         // Never intercept Android hardware volume/power/brightness/camera/headset buttons.
         when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP,
@@ -310,20 +432,38 @@ object ExternalKeyboardBridge {
             100, // KEY_RIGHTALT
             125, // KEY_LEFTMETA (Win)
             126, // KEY_RIGHTMETA (RWin)
-            127  // KEY_COMPOSE (Menu)
+            127, // KEY_COMPOSE (Menu)
+            139, // KEY_MENU
+            158, // KEY_BACK
+            172, // KEY_HOMEPAGE (used by tablet keyboards for OS/Win/Home key)
+            217, // KEY_SEARCH
+            368, // KEY_LANGUAGE
+            580  // KEY_APPSELECT
             -> return true
         }
 
-        return when (keyCode) {
-            // Physical Esc key (some Android keymaps emit KEYCODE_BACK with Linux KEY_ESC scanCode=1).
-            KeyEvent.KEYCODE_ESCAPE -> true
-            KeyEvent.KEYCODE_BACK -> scanCode == 1
+        if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME) {
+            return isPhysicalKeyboardBackOrHome(event)
+        }
 
-            // Modifiers & system shortcut keys (Win/Meta, Search/Assist on Android-mode BT keyboards, Alt, Ctrl, Shift, Tab, Menu).
+        if (Build.VERSION.SDK_INT >= 35 && keyCode == 312 /* KEYCODE_RECENT_APPS */) {
+            return true
+        }
+
+        return when (keyCode) {
+            // Physical Esc key.
+            KeyEvent.KEYCODE_ESCAPE -> true
+
+            // Modifiers & system shortcut keys (Win/Meta, Search/Assist/AllApps on tablet keyboards,
+            // Alt, Ctrl, Shift, Tab, LanguageSwitch, AppSwitch, Menu).
             KeyEvent.KEYCODE_META_LEFT,
             KeyEvent.KEYCODE_META_RIGHT,
             KeyEvent.KEYCODE_SEARCH,
             KeyEvent.KEYCODE_ASSIST,
+            KeyEvent.KEYCODE_VOICE_ASSIST,
+            KeyEvent.KEYCODE_ALL_APPS,
+            KeyEvent.KEYCODE_APP_SWITCH,
+            KeyEvent.KEYCODE_LANGUAGE_SWITCH,
             KeyEvent.KEYCODE_ALT_LEFT,
             KeyEvent.KEYCODE_ALT_RIGHT,
             KeyEvent.KEYCODE_CTRL_LEFT,
@@ -384,17 +524,50 @@ object ExternalKeyboardBridge {
 }
 
 class OsmiumKeyboardAccessibilityService : AccessibilityService() {
+    private var cachedImePackages: Set<String> = emptySet()
+    private var lastImeRefreshMs: Long = 0L
+
+    private fun refreshImePackagesIfNeeded(): Set<String> {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastImeRefreshMs < 5000L && cachedImePackages.isNotEmpty()) {
+            return cachedImePackages
+        }
+        lastImeRefreshMs = now
+        val pkgs = HashSet<String>()
+        try {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.enabledInputMethodList?.forEach { info ->
+                info.packageName?.takeIf { it.isNotEmpty() }?.let { pkgs.add(it) }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val def = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD
+            )
+            val pkg = def?.substringBefore('/')?.trim()
+            if (!pkg.isNullOrEmpty()) pkgs.add(pkg)
+        } catch (_: Exception) {
+        }
+        cachedImePackages = pkgs
+        return pkgs
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         // Explicitly reinforce FLAG_REQUEST_FILTER_KEY_EVENTS at runtime for tablet ROMs
         // that do not always apply XML-only accessibilityFlags.
-        val info = serviceInfo
-        if (info != null) {
-            info.flags = info.flags or
-                AccessibilityServiceInfo.DEFAULT or
-                AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-            serviceInfo = info
+        val info = serviceInfo ?: AccessibilityServiceInfo().apply {
+            eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+            notificationTimeout = 50
         }
+        info.flags = info.flags or
+            AccessibilityServiceInfo.DEFAULT or
+            AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        serviceInfo = info
+        refreshImePackagesIfNeeded()
         ExternalKeyboardBridge.onServiceConnected()
     }
 
@@ -403,7 +576,8 @@ class OsmiumKeyboardAccessibilityService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             ExternalKeyboardBridge.onForegroundPackageChanged(
                 ownPackage = packageName,
-                activePackage = event.packageName?.toString()
+                activePackage = event.packageName?.toString(),
+                imePackages = refreshImePackagesIfNeeded()
             )
         }
     }

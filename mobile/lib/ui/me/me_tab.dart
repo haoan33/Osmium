@@ -13,6 +13,7 @@ import '../../core/models/device_identity.dart';
 import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
+import '../../services/engine/platform_bridge.dart';
 import '../../services/signaling/signaling_client.dart';
 import '../../services/update/mobile_update_service.dart';
 import '../../state/app_controller.dart';
@@ -132,6 +133,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   Timer? _copiedTimer;
   ValueNotifier<bool>? _dockHidden;
   bool _a11yServiceEnabled = false;
+  AccessibilityKeyboardStatus _a11yStatus = const AccessibilityKeyboardStatus();
   bool _a11yGuideVisible = false;
   bool _pendingEnableA11y = false;
 
@@ -152,11 +154,15 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshA11yStatus({bool autoEnableIfPending = false}) async {
-    final enabled = await ref
+    final status = await ref
         .read(platformBridgeProvider)
-        .isAccessibilityKeyboardServiceEnabled();
+        .getAccessibilityKeyboardStatus();
     if (!mounted) return;
-    setState(() => _a11yServiceEnabled = enabled);
+    final enabled = status.isReady;
+    setState(() {
+      _a11yServiceEnabled = enabled;
+      _a11yStatus = status;
+    });
     if (autoEnableIfPending && _pendingEnableA11y && enabled) {
       _pendingEnableA11y = false;
       if (_a11yGuideVisible) {
@@ -176,11 +182,15 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
       _update(s.copyWith(externalKeyboardShortcutForwarding: false));
       return;
     }
-    final enabled = await ref
+    final status = await ref
         .read(platformBridgeProvider)
-        .isAccessibilityKeyboardServiceEnabled();
+        .getAccessibilityKeyboardStatus();
     if (!mounted) return;
-    setState(() => _a11yServiceEnabled = enabled);
+    final enabled = status.isReady;
+    setState(() {
+      _a11yServiceEnabled = enabled;
+      _a11yStatus = status;
+    });
     if (enabled) {
       _update(s.copyWith(externalKeyboardShortcutForwarding: true));
     } else {
@@ -1720,9 +1730,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                     title: '外接键盘系统快捷键转发（无障碍）',
                                     summary: !_a11yServiceEnabled
                                         ? '无障碍权限未开启，点击开启并查看设置引导'
-                                        : (s.externalKeyboardShortcutForwarding
-                                              ? '无障碍服务已开启，远控前台自动拦截 Win / Alt+Tab / Ctrl+Space / Esc 等快捷键'
-                                              : '无障碍服务已开启（当前未启用转发）'),
+                                        : (!_a11yStatus.serviceConnected
+                                              ? '系统开关已开但无障碍服务未绑定，请在无障碍设置中关闭后重新开启'
+                                              : (s.externalKeyboardShortcutForwarding
+                                                    ? '无障碍服务已连接，远控前台自动拦截 Win / Alt+Tab / Ctrl+Space / Esc 等快捷键'
+                                                    : '无障碍服务已连接（当前未启用转发）')),
                                     startAction: const OsmiumPrefIcon(
                                       Icons.keyboard_command_key_rounded,
                                     ),
@@ -2176,7 +2188,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
             MiuixText(
               '1. 点击下方「前往无障碍设置」，在已下载/已安装的服务中找到「Osmium 外接键盘快捷键转发」并开启。\n'
               '2. 仅在远控画面处于前台且未打开面板/输入框时生效，拦截 Win、Alt+Tab、Ctrl+Space、Esc、F1~F12 等外接实体键盘按键并转发至被控电脑；离开远控界面立即放行。\n'
-              '3. Android 13 及以上安装非应用商店安装包时，若无障碍开关显示为灰色，请先点击「打开应用信息」→ 点击右上角菜单（⋮）→ 选择「允许受限设置」，然后再返回开启无障碍服务。',
+              '3. Android 13 及以上安装非应用商店安装包时，若无障碍开关显示为灰色，请先点击「打开应用信息」→ 点击右上角菜单（⋮）→ 选择「允许受限设置」，然后再返回开启无障碍服务。\n'
+              '4. 若已开启仍提示“服务未绑定”，请关闭后重新开启无障碍开关，并在应用信息中允许后台运行。',
               style: theme.textStyles.body2,
               color: colors.onSurfaceVariantSummary,
             ),

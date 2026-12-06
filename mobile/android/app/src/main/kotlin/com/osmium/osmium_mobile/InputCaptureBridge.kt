@@ -54,7 +54,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         keyCode: Int,
         scanCode: Int,
         isDown: Boolean,
-        isRepeat: Boolean
+        isRepeat: Boolean,
+        metaState: Int = 0
     ): Boolean {
         if (eventSink == null) return false
         postEvent(
@@ -63,7 +64,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 "keyCode" to keyCode,
                 "scanCode" to scanCode,
                 "isDown" to isDown,
-                "isRepeat" to isRepeat
+                "isRepeat" to isRepeat,
+                "metaState" to metaState
             )
         )
         return true

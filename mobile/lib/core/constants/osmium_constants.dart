@@ -342,11 +342,16 @@ class WinKeys {
 
   /// Maps an Android `KeyEvent` keyCode (+ Linux scanCode) intercepted by the
   /// accessibility service to the Windows virtual key + scan code table above.
-  static WinKeySpec? fromAndroidKey(int keyCode, int scanCode) {
+  static WinKeySpec? fromAndroidKey(
+    int keyCode,
+    int scanCode, {
+    int metaState = 0,
+  }) {
     // Check Linux evdev scanCode first for system keys that Android tablet ROMs
     // frequently remap (e.g. Win -> HOME/SEARCH/ASSIST, Esc -> BACK).
     switch (scanCode) {
       case 1:
+      case 158: // KEY_BACK on tablet keyboards
         return esc;
       case 15:
         return tab;
@@ -391,20 +396,42 @@ class WinKeys {
       case 100:
         return rAlt;
       case 125:
+      case 172: // KEY_HOMEPAGE
+      case 217: // KEY_SEARCH
         return lWin;
       case 126:
         return rWin;
       case 127:
+      case 139: // KEY_MENU
         return contextMenu;
     }
-    if (keyCode == 84 || keyCode == 219) {
-      // KEYCODE_SEARCH / KEYCODE_ASSIST on physical Android-mode Bluetooth keyboards
+    if (keyCode == 3 ||
+        keyCode == 84 ||
+        keyCode == 219 ||
+        keyCode == 231 ||
+        keyCode == 284) {
+      // KEYCODE_HOME / SEARCH / ASSIST / VOICE_ASSIST / ALL_APPS on tablet keyboards
       return lWin;
+    }
+    if (keyCode == 4) {
+      // Physical KEYCODE_BACK from external keyboard -> Esc
+      return esc;
+    }
+    if (keyCode == 204) {
+      // KEYCODE_LANGUAGE_SWITCH (Ctrl+Space or Globe key)
+      return space;
+    }
+    if (keyCode == 187 || keyCode == 312) {
+      // KEYCODE_APP_SWITCH / KEYCODE_RECENT_APPS
+      const metaAltOn = 0x02;
+      return (metaState & metaAltOn) != 0 ? tab : lWin;
     }
     return _byAndroidKeyCode[keyCode];
   }
 
   static final Map<int, WinKeySpec> _byAndroidKeyCode = {
+    3: lWin, // KEYCODE_HOME (physical keyboard)
+    4: esc, // KEYCODE_BACK (physical keyboard)
     111: esc, // KEYCODE_ESCAPE
     61: tab, // KEYCODE_TAB
     115: capsLock, // KEYCODE_CAPS_LOCK
@@ -418,6 +445,9 @@ class WinKeys {
     118: rWin, // KEYCODE_META_RIGHT
     84: lWin, // KEYCODE_SEARCH (BT Android-mode Win/Cmd key)
     219: lWin, // KEYCODE_ASSIST
+    231: lWin, // KEYCODE_VOICE_ASSIST
+    284: lWin, // KEYCODE_ALL_APPS
+    204: space, // KEYCODE_LANGUAGE_SWITCH
     82: contextMenu, // KEYCODE_MENU
     62: space, // KEYCODE_SPACE
     66: enter, // KEYCODE_ENTER

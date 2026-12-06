@@ -13,6 +13,7 @@ import '../../../core/models/host_status.dart';
 import '../../../core/models/osmium_settings.dart';
 import '../../../core/theme/osmium_motion.dart';
 import '../../../core/theme/osmium_theme.dart';
+import '../../../services/engine/platform_bridge.dart';
 import '../../../services/session/aux_channel.dart';
 import '../../../services/session/remote_session_controller.dart';
 import 'session_signals.dart';
@@ -71,6 +72,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
   _PendingPower? _confirm;
   bool _showA11yGuide = false;
   bool _a11yServiceEnabled = false;
+  AccessibilityKeyboardStatus _a11yStatus = const AccessibilityKeyboardStatus();
   bool _pendingEnableA11y = false;
   bool _resolutionMenuOpen = false;
 
@@ -79,6 +81,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _a11yServiceEnabled = widget.controller.accessibilityServiceEnabled;
+    _a11yStatus = widget.controller.accessibilityStatus;
     if (Platform.isAndroid) {
       unawaited(_refreshA11yStatus());
     }
@@ -111,7 +114,10 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
   Future<void> _refreshA11yStatus({bool autoEnableIfPending = false}) async {
     final enabled = await widget.controller.refreshAccessibilityServiceStatus();
     if (!mounted) return;
-    setState(() => _a11yServiceEnabled = enabled);
+    setState(() {
+      _a11yServiceEnabled = enabled;
+      _a11yStatus = widget.controller.accessibilityStatus;
+    });
     if (autoEnableIfPending && _pendingEnableA11y && enabled) {
       _pendingEnableA11y = false;
       if (_showA11yGuide) {
@@ -135,7 +141,10 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
     }
     final enabled = await widget.controller.refreshAccessibilityServiceStatus();
     if (!mounted) return;
-    setState(() => _a11yServiceEnabled = enabled);
+    setState(() {
+      _a11yServiceEnabled = enabled;
+      _a11yStatus = widget.controller.accessibilityStatus;
+    });
     if (enabled) {
       widget.onSettingsChanged(
         widget.settings.copyWith(externalKeyboardShortcutForwarding: true),
@@ -627,14 +636,20 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             label: '外接键盘系统快捷键转发（无障碍）',
             statusText: !_a11yServiceEnabled
                 ? '无障碍未开启 · 点击去设置'
-                : (s.externalKeyboardShortcutForwarding
-                      ? '无障碍已开启 · 拦截 Win / Alt+Tab / Esc 等'
-                      : '无障碍已开启 · 当前未启用'),
+                : (!_a11yStatus.serviceConnected
+                      ? '系统已开启但服务未绑定 · 点击查看设置'
+                      : (s.externalKeyboardShortcutForwarding
+                            ? (_a11yStatus.interceptedCount > 0 &&
+                                      _a11yStatus.lastKeyLabel.isNotEmpty
+                                  ? '无障碍已连接 · 已拦截 ${_a11yStatus.interceptedCount} 次（${_a11yStatus.lastKeyLabel}）'
+                                  : '无障碍已连接 · 拦截 Win / Alt+Tab / Ctrl+Space / Esc')
+                            : '无障碍已连接 · 当前未启用')),
             statusAccent: _a11yServiceEnabled &&
+                _a11yStatus.serviceConnected &&
                 s.externalKeyboardShortcutForwarding,
             value:
                 _a11yServiceEnabled && s.externalKeyboardShortcutForwarding,
-            onTapLabel: !_a11yServiceEnabled
+            onTapLabel: (!_a11yServiceEnabled || !_a11yStatus.serviceConnected)
                 ? () => setState(() => _showA11yGuide = true)
                 : null,
             onChanged: (v) => unawaited(_onToggleA11yKeyboard(v)),
@@ -1937,7 +1952,8 @@ class _AccessibilityGuideConfirm extends StatelessWidget {
                       Text(
                         '1. 点击下方「前往无障碍设置」，找到并开启「Osmium 外接键盘快捷键转发」。\n'
                         '2. 仅在远控串流前台拦截 Win、Alt+Tab、Ctrl+Space、Esc、F1~F12 等实体键盘按键，离开远控画面立即放行。\n'
-                        '3. Android 13 及以上若安装非商店安装包导致无障碍开关呈灰色，请先点击「打开应用信息」→ 右上角更多菜单（⋮）→「允许受限设置」，再返回开启。',
+                        '3. Android 13 及以上若安装非商店安装包导致无障碍开关呈灰色，请先点击「打开应用信息」→ 右上角更多菜单（⋮）→「允许受限设置」，再返回开启。\n'
+                        '4. 若已开启仍提示“服务未绑定”，请关闭后重新开启无障碍开关，并在应用信息中允许后台运行。',
                         style: TextStyle(
                           fontFamily: OsmiumTheme.fontFamily,
                           fontSize: 12,

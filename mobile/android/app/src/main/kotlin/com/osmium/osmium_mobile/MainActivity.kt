@@ -43,6 +43,7 @@ class MainActivity : FlutterActivity() {
     private var initialDeepLink: String? = null
     private var deepLinkSink: EventChannel.EventSink? = null
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
+    private var activityResumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -291,9 +292,16 @@ class MainActivity : FlutterActivity() {
                 "isAccessibilityKeyboardServiceEnabled" -> {
                     result.success(ExternalKeyboardBridge.isServiceEnabled(this))
                 }
+                "getAccessibilityKeyboardStatus" -> {
+                    result.success(ExternalKeyboardBridge.getStatusMap(this))
+                }
                 "setAccessibilityKeyInterceptActive" -> {
                     val active = call.argument<Boolean>("active") ?: false
-                    ExternalKeyboardBridge.setSessionInterceptActive(active)
+                    ExternalKeyboardBridge.setSessionInterceptActive(
+                        active = active,
+                        resumed = activityResumed,
+                        hasWindowFocus = hasWindowFocus()
+                    )
                     result.success(ExternalKeyboardBridge.shouldInterceptNow())
                 }
                 "openAccessibilitySettings" -> {
@@ -384,11 +392,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        ExternalKeyboardBridge.setActivityResumed(true)
+        activityResumed = true
+        ExternalKeyboardBridge.setActivityResumed(true, hasWindowFocus())
     }
 
     override fun onPause() {
-        ExternalKeyboardBridge.setActivityResumed(false)
+        activityResumed = false
+        ExternalKeyboardBridge.setActivityResumed(false, false)
         super.onPause()
     }
 
@@ -464,6 +474,16 @@ class MainActivity : FlutterActivity() {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchKeyShortcutEvent(event: KeyEvent): Boolean {
+        if (ExternalKeyboardBridge.wasRecentlyIntercepted(event)) {
+            return true
+        }
+        if (ExternalKeyboardBridge.handleActivityKeyEventFallback(event)) {
+            return true
+        }
+        return super.dispatchKeyShortcutEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {

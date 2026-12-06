@@ -113,7 +113,6 @@ class _SessionViewState extends State<SessionView>
   final GlobalKey _precisionDockBoundsKey = GlobalKey();
   bool _railFolded = _savedRailFolded;
   bool _appResumed = true;
-  bool _softKeyboardVisible = false;
 
   // The last host focus the IME came up for, and whether the IME is up only
   // because of it (so focus leaving may take it down again).
@@ -150,7 +149,7 @@ class _SessionViewState extends State<SessionView>
         !widget.panelOpen &&
         !widget.chatOpen &&
         !widget.touchEditorOpen &&
-        !_softKeyboardVisible &&
+        widget.keyboardMode != KeyboardOverlayMode.systemIme &&
         widget.signals.phase.value == SessionPhase.streaming;
     widget.controller.setAccessibilityKeyInterceptActive(active, force: force);
   }
@@ -351,14 +350,6 @@ class _SessionViewState extends State<SessionView>
               ? SessionRail.landscapeWidth + pad.right
               : SessionRail.portraitHeight + pad.bottom)
         : 0.0;
-
-    final imeVisible = MediaQuery.viewInsetsOf(context).bottom > 48;
-    if (_softKeyboardVisible != imeVisible) {
-      _softKeyboardVisible = imeVisible;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncAccessibilityIntercept();
-      });
-    }
 
     // The session glass is always dark; Miuix switches, sliders and glass
     // rows must draw for it whatever the app theme is.

@@ -75,12 +75,14 @@ class NativeAccessibilityKeyEvent extends NativeInputEvent {
     required this.scanCode,
     required this.isDown,
     required this.isRepeat,
+    this.metaState = 0,
   });
 
   final int keyCode;
   final int scanCode;
   final bool isDown;
   final bool isRepeat;
+  final int metaState;
 }
 
 class NativeAccessibilityReleaseAllEvent extends NativeInputEvent {
@@ -91,6 +93,24 @@ class NativeAccessibilityStateEvent extends NativeInputEvent {
   const NativeAccessibilityStateEvent(this.enabled);
 
   final bool enabled;
+}
+
+class AccessibilityKeyboardStatus {
+  const AccessibilityKeyboardStatus({
+    this.enabledInSettings = false,
+    this.serviceConnected = false,
+    this.shouldIntercept = false,
+    this.interceptedCount = 0,
+    this.lastKeyLabel = '',
+  });
+
+  final bool enabledInSettings;
+  final bool serviceConnected;
+  final bool shouldIntercept;
+  final int interceptedCount;
+  final String lastKeyLabel;
+
+  bool get isReady => serviceConnected || enabledInSettings;
 }
 
 class PlatformBridge {
@@ -219,6 +239,7 @@ class PlatformBridge {
           scanCode: (raw['scanCode'] as num?)?.toInt() ?? 0,
           isDown: raw['isDown'] == true,
           isRepeat: raw['isRepeat'] == true,
+          metaState: (raw['metaState'] as num?)?.toInt() ?? 0,
         );
       case 'a11y_release_all':
         return const NativeAccessibilityReleaseAllEvent();
@@ -452,6 +473,29 @@ class PlatformBridge {
           false;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<AccessibilityKeyboardStatus> getAccessibilityKeyboardStatus() async {
+    if (!Platform.isAndroid) return const AccessibilityKeyboardStatus();
+    try {
+      final res = await _methodChannel.invokeMapMethod<String, dynamic>(
+        'getAccessibilityKeyboardStatus',
+      );
+      if (res == null) return const AccessibilityKeyboardStatus();
+      return AccessibilityKeyboardStatus(
+        enabledInSettings: res['enabledInSettings'] == true,
+        serviceConnected: res['serviceConnected'] == true,
+        shouldIntercept: res['shouldIntercept'] == true,
+        interceptedCount: (res['interceptedCount'] as num?)?.toInt() ?? 0,
+        lastKeyLabel: (res['lastKeyLabel'] ?? '').toString(),
+      );
+    } catch (_) {
+      final fallback = await isAccessibilityKeyboardServiceEnabled();
+      return AccessibilityKeyboardStatus(
+        enabledInSettings: fallback,
+        serviceConnected: fallback,
+      );
     }
   }
 

@@ -344,6 +344,9 @@ class RemoteSessionController extends ChangeNotifier {
 
   bool _accessibilityServiceEnabled = false;
   bool get accessibilityServiceEnabled => _accessibilityServiceEnabled;
+  AccessibilityKeyboardStatus _accessibilityStatus =
+      const AccessibilityKeyboardStatus();
+  AccessibilityKeyboardStatus get accessibilityStatus => _accessibilityStatus;
   bool _a11yInterceptActive = false;
   final Set<int> _a11yHeldVks = <int>{};
   final Map<int, ({bool isDown, int atMs})> _recentA11yKeys =
@@ -2121,9 +2124,14 @@ class RemoteSessionController extends ChangeNotifier {
         :final keyCode,
         :final scanCode,
         :final isDown,
+        :final metaState,
       ):
         if (!_viewOnly) {
-          final spec = WinKeys.fromAndroidKey(keyCode, scanCode);
+          final spec = WinKeys.fromAndroidKey(
+            keyCode,
+            scanCode,
+            metaState: metaState,
+          );
           if (spec != null) {
             final nowMs = DateTime.now().millisecondsSinceEpoch;
             _recentA11yKeys[spec.vk] = (isDown: isDown, atMs: nowMs);
@@ -2140,6 +2148,13 @@ class RemoteSessionController extends ChangeNotifier {
         releaseHeldKeys();
         break;
       case NativeAccessibilityStateEvent(:final enabled):
+        _accessibilityStatus = AccessibilityKeyboardStatus(
+          enabledInSettings: enabled,
+          serviceConnected: enabled,
+          shouldIntercept: _accessibilityStatus.shouldIntercept,
+          interceptedCount: _accessibilityStatus.interceptedCount,
+          lastKeyLabel: _accessibilityStatus.lastKeyLabel,
+        );
         if (_accessibilityServiceEnabled != enabled) {
           _accessibilityServiceEnabled = enabled;
           notifyListeners();
@@ -2349,12 +2364,16 @@ class RemoteSessionController extends ChangeNotifier {
 
   Future<bool> refreshAccessibilityServiceStatus() async {
     if (!Platform.isAndroid) return false;
-    final enabled = await platformBridge.isAccessibilityKeyboardServiceEnabled();
-    if (!_disposed && _accessibilityServiceEnabled != enabled) {
-      _accessibilityServiceEnabled = enabled;
+    final status = await platformBridge.getAccessibilityKeyboardStatus();
+    if (!_disposed) {
+      _accessibilityStatus = status;
+      final enabled = status.isReady;
+      if (_accessibilityServiceEnabled != enabled) {
+        _accessibilityServiceEnabled = enabled;
+      }
       notifyListeners();
     }
-    return enabled;
+    return status.isReady;
   }
 
   void setAccessibilityKeyInterceptActive(bool active, {bool force = false}) {
