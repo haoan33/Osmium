@@ -638,18 +638,30 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                 ? '无障碍未开启 · 点击去设置'
                 : (!_a11yStatus.serviceConnected
                       ? '系统已开启但服务未绑定 · 点击查看设置'
-                      : (s.externalKeyboardShortcutForwarding
-                            ? (_a11yStatus.interceptedCount > 0 &&
-                                      _a11yStatus.lastKeyLabel.isNotEmpty
-                                  ? '无障碍已连接 · 已拦截 ${_a11yStatus.interceptedCount} 次（${_a11yStatus.lastKeyLabel}）'
-                                  : '无障碍已连接 · 拦截 Win / Alt+Tab / Ctrl+Space / Esc')
-                            : '无障碍已连接 · 当前未启用')),
+                      : (!_a11yStatus.canFilterKeyEvents
+                            ? '无障碍已连接但未获得按键过滤权限 · 请关闭重开无障碍'
+                            : (s.externalKeyboardShortcutForwarding
+                                  ? (_a11yStatus.a11yInterceptedCount > 0 &&
+                                            _a11yStatus.lastKeyLabel.isNotEmpty
+                                        ? '无障碍已连接 · 系统层已拦截 ${_a11yStatus.a11yInterceptedCount} 次（${_a11yStatus.lastKeyLabel}）'
+                                        : (_a11yStatus.activityFallbackCount >
+                                                      0 &&
+                                                  _a11yStatus
+                                                      .lastKeyLabel
+                                                      .isNotEmpty
+                                              ? '无障碍已连接 · 仅应用层收到 ${_a11yStatus.activityFallbackCount} 次（${_a11yStatus.lastKeyLabel}）'
+                                              : '无障碍已连接（系统按键过滤就绪）· 拦截 Win / Alt+Tab / Ctrl+Space / Esc'))
+                                  : '无障碍已连接 · 当前未启用'))),
             statusAccent: _a11yServiceEnabled &&
                 _a11yStatus.serviceConnected &&
+                _a11yStatus.canFilterKeyEvents &&
                 s.externalKeyboardShortcutForwarding,
             value:
                 _a11yServiceEnabled && s.externalKeyboardShortcutForwarding,
-            onTapLabel: (!_a11yServiceEnabled || !_a11yStatus.serviceConnected)
+            onTapLabel:
+                (!_a11yServiceEnabled ||
+                    !_a11yStatus.serviceConnected ||
+                    !_a11yStatus.canFilterKeyEvents)
                 ? () => setState(() => _showA11yGuide = true)
                 : null,
             onChanged: (v) => unawaited(_onToggleA11yKeyboard(v)),

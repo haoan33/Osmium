@@ -2151,14 +2151,18 @@ class RemoteSessionController extends ChangeNotifier {
         _accessibilityStatus = AccessibilityKeyboardStatus(
           enabledInSettings: enabled,
           serviceConnected: enabled,
+          canFilterKeyEvents: enabled ? _accessibilityStatus.canFilterKeyEvents : false,
           shouldIntercept: _accessibilityStatus.shouldIntercept,
           interceptedCount: _accessibilityStatus.interceptedCount,
+          a11yInterceptedCount: _accessibilityStatus.a11yInterceptedCount,
+          activityFallbackCount: _accessibilityStatus.activityFallbackCount,
           lastKeyLabel: _accessibilityStatus.lastKeyLabel,
         );
         if (_accessibilityServiceEnabled != enabled) {
           _accessibilityServiceEnabled = enabled;
           notifyListeners();
         }
+        unawaited(refreshAccessibilityServiceStatus());
         break;
     }
   }

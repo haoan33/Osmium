@@ -1732,9 +1732,11 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                         ? '无障碍权限未开启，点击开启并查看设置引导'
                                         : (!_a11yStatus.serviceConnected
                                               ? '系统开关已开但无障碍服务未绑定，请在无障碍设置中关闭后重新开启'
-                                              : (s.externalKeyboardShortcutForwarding
-                                                    ? '无障碍服务已连接，远控前台自动拦截 Win / Alt+Tab / Ctrl+Space / Esc 等快捷键'
-                                                    : '无障碍服务已连接（当前未启用转发）')),
+                                              : (!_a11yStatus.canFilterKeyEvents
+                                                    ? '无障碍已连接但未获得系统按键过滤权限，请在系统无障碍设置中关闭并重新开启'
+                                                    : (s.externalKeyboardShortcutForwarding
+                                                          ? '无障碍服务已连接（系统按键过滤就绪），远控前台自动拦截 Win / Alt+Tab / Ctrl+Space / Esc 等快捷键'
+                                                          : '无障碍服务已连接（当前未启用转发）'))),
                                     startAction: const OsmiumPrefIcon(
                                       Icons.keyboard_command_key_rounded,
                                     ),

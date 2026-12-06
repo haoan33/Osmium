@@ -35,7 +35,8 @@ object ExternalKeyboardBridge {
     private val activityWindowFocused = AtomicBoolean(false)
     private val otherAppInForeground = AtomicBoolean(false)
     private val sessionInterceptActive = AtomicBoolean(false)
-    private val interceptedCount = AtomicLong(0)
+    private val a11yInterceptedCount = AtomicLong(0)
+    private val activityFallbackCount = AtomicLong(0)
 
     private val lock = Any()
     private var inputBridge: InputCaptureBridge? = null
@@ -103,31 +104,18 @@ object ExternalKeyboardBridge {
 
     fun getStatusMap(context: Context): Map<String, Any> {
         val summary = synchronized(lock) { lastInterceptedSummary }
+        val a11yCount = a11yInterceptedCount.get()
+        val activityCount = activityFallbackCount.get()
         return mapOf(
             "enabledInSettings" to isServiceEnabledInSettings(context),
             "serviceConnected" to serviceConnected.get(),
+            "canFilterKeyEvents" to OsmiumKeyboardAccessibilityService.hasFilterKeyEventsCapability(),
             "shouldIntercept" to shouldInterceptNow(),
-            "interceptedCount" to interceptedCount.get(),
+            "interceptedCount" to (a11yCount + activityCount),
+            "a11yInterceptedCount" to a11yCount,
+            "activityFallbackCount" to activityCount,
             "lastKeyLabel" to summary
         )
-    }
-
-    private val mainHandler by lazy {
-        android.os.Handler(android.os.Looper.getMainLooper())
-    }
-
-    private fun syncServiceFilterFlag() {
-        if (!serviceConnected.get()) return
-        val enabled = shouldInterceptNow()
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            OsmiumKeyboardAccessibilityService.syncFilterKeyEventsFlag(enabled)
-        } else {
-            mainHandler.post {
-                if (serviceConnected.get()) {
-                    OsmiumKeyboardAccessibilityService.syncFilterKeyEventsFlag(shouldInterceptNow())
-                }
-            }
-        }
     }
 
     fun setActivityResumed(resumed: Boolean, windowFocused: Boolean = activityWindowFocused.get()) {
@@ -140,7 +128,6 @@ object ExternalKeyboardBridge {
         } else if (prev) {
             releaseAllHeldKeys()
         }
-        syncServiceFilterFlag()
     }
 
     fun onActivityWindowFocusChanged(hasFocus: Boolean) {
@@ -150,7 +137,6 @@ object ExternalKeyboardBridge {
         } else {
             releaseAllHeldKeys()
         }
-        syncServiceFilterFlag()
     }
 
     fun setSessionInterceptActive(
@@ -171,7 +157,6 @@ object ExternalKeyboardBridge {
         if (prev && !active) {
             releaseAllHeldKeys()
         }
-        syncServiceFilterFlag()
     }
 
     internal fun onServiceConnected() {
@@ -179,7 +164,6 @@ object ExternalKeyboardBridge {
         otherAppInForeground.set(false)
         val bridge = synchronized(lock) { inputBridge }
         bridge?.emitAccessibilityServiceState(true)
-        syncServiceFilterFlag()
     }
 
     internal fun onServiceDisconnected() {
@@ -197,7 +181,6 @@ object ExternalKeyboardBridge {
         if (activePackage.isNullOrEmpty()) return
         if (activePackage == ownPackage) {
             otherAppInForeground.set(false)
-            syncServiceFilterFlag()
             return
         }
         // Ignore transient system bars / volume / IME host packages while our Activity
@@ -214,7 +197,6 @@ object ExternalKeyboardBridge {
         }
         otherAppInForeground.set(true)
         releaseAllHeldKeys()
-        syncServiceFilterFlag()
     }
 
     fun shouldInterceptNow(): Boolean {
@@ -357,7 +339,11 @@ object ExternalKeyboardBridge {
             }
         }
         if (isDown && event.repeatCount == 0) {
-            interceptedCount.incrementAndGet()
+            if (fromAccessibility) {
+                a11yInterceptedCount.incrementAndGet()
+            } else {
+                activityFallbackCount.incrementAndGet()
+            }
         }
         if (fromAccessibility) {
             recordIntercepted(keyCode, scanCode, action, event.eventTime)
@@ -467,6 +453,7 @@ object ExternalKeyboardBridge {
             59, 60, 61, 62, 63, 64, 65, 66, 67, 68, // KEY_F1..KEY_F10
             87, 88, // KEY_F11, KEY_F12
             97,  // KEY_RIGHTCTRL
+            99,  // KEY_SYSRQ
             100, // KEY_RIGHTALT
             125, // KEY_LEFTMETA (Win)
             126, // KEY_RIGHTMETA (RWin)
@@ -594,35 +581,23 @@ class OsmiumKeyboardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        // Match UU远程 (UURemoteAccessibilityService): request ONLY
-        // FLAG_REQUEST_FILTER_KEY_EVENTS without AccessibilityServiceInfo.DEFAULT
-        // so ColorOS/OEM ROMs bind key-event filtering cleanly without treating
-        // Osmium as a full screen-reader/UI-inspection service.
+        // Keep FLAG_REQUEST_FILTER_KEY_EVENTS permanently enabled while bound (matching
+        // Artemis/Moonlight/KeyMapper), and simply return false from onKeyEvent() when not
+        // actively streaming so Android/ColorOS never tears down AccessibilityInputFilter.
         val info = serviceInfo ?: AccessibilityServiceInfo().apply {
             notificationTimeout = 100
         }
-        info.flags = (info.flags and AccessibilityServiceInfo.DEFAULT.inv()) or
+        info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (info.feedbackType == 0) {
+            info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
+        }
+        info.flags = info.flags or
+            AccessibilityServiceInfo.DEFAULT or
             AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
         serviceInfo = info
         activeServiceRef = java.lang.ref.WeakReference(this)
         refreshImePackagesIfNeeded()
         ExternalKeyboardBridge.onServiceConnected()
-    }
-
-    fun applyFilterKeyEventsFlag(enabled: Boolean) {
-        val info = serviceInfo ?: AccessibilityServiceInfo().apply {
-            notificationTimeout = 100
-        }
-        val baseFlags = info.flags and AccessibilityServiceInfo.DEFAULT.inv()
-        val targetFlags = if (enabled) {
-            baseFlags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
-        } else {
-            baseFlags and AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS.inv()
-        }
-        if (info.flags != targetFlags) {
-            info.flags = targetFlags
-            serviceInfo = info
-        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -657,8 +632,11 @@ class OsmiumKeyboardAccessibilityService : AccessibilityService() {
         private var activeServiceRef: java.lang.ref.WeakReference<OsmiumKeyboardAccessibilityService>? =
             null
 
-        fun syncFilterKeyEventsFlag(enabled: Boolean) {
-            activeServiceRef?.get()?.applyFilterKeyEventsFlag(enabled)
+        fun hasFilterKeyEventsCapability(): Boolean {
+            val svc = activeServiceRef?.get() ?: return false
+            val info = svc.serviceInfo ?: return false
+            return (info.capabilities and
+                AccessibilityServiceInfo.CAPABILITY_CAN_REQUEST_FILTER_KEY_EVENTS) != 0
         }
     }
 

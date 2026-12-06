@@ -99,15 +99,21 @@ class AccessibilityKeyboardStatus {
   const AccessibilityKeyboardStatus({
     this.enabledInSettings = false,
     this.serviceConnected = false,
+    this.canFilterKeyEvents = false,
     this.shouldIntercept = false,
     this.interceptedCount = 0,
+    this.a11yInterceptedCount = 0,
+    this.activityFallbackCount = 0,
     this.lastKeyLabel = '',
   });
 
   final bool enabledInSettings;
   final bool serviceConnected;
+  final bool canFilterKeyEvents;
   final bool shouldIntercept;
   final int interceptedCount;
+  final int a11yInterceptedCount;
+  final int activityFallbackCount;
   final String lastKeyLabel;
 
   bool get isReady => serviceConnected || enabledInSettings;
@@ -486,8 +492,13 @@ class PlatformBridge {
       return AccessibilityKeyboardStatus(
         enabledInSettings: res['enabledInSettings'] == true,
         serviceConnected: res['serviceConnected'] == true,
+        canFilterKeyEvents: res['canFilterKeyEvents'] == true,
         shouldIntercept: res['shouldIntercept'] == true,
         interceptedCount: (res['interceptedCount'] as num?)?.toInt() ?? 0,
+        a11yInterceptedCount:
+            (res['a11yInterceptedCount'] as num?)?.toInt() ?? 0,
+        activityFallbackCount:
+            (res['activityFallbackCount'] as num?)?.toInt() ?? 0,
         lastKeyLabel: (res['lastKeyLabel'] ?? '').toString(),
       );
     } catch (_) {
