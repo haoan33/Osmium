@@ -207,6 +207,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     ('2K', 2560, 1440),
     ('4K', 3840, 2160),
   ];
+  static const _scalePresets = <int>[0, 100, 125, 150, 175, 200, 225, 250];
 
   static const _fpsList = OsmiumConstants.fpsPresets;
   static const _bitratesStandard = <int>[
@@ -1502,9 +1503,6 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   }
 
   int _resolutionIndex(OsmiumSettings s) {
-    if (Platform.isAndroid && s.matchClientResolution) {
-      return _resolutions.length;
-    }
     final idx = _resolutions.indexWhere(
       (r) => r.$2 == s.desiredWidth && r.$3 == s.desiredHeight,
     );
@@ -1752,35 +1750,74 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                           OsmiumSurfaceCard(
                             child: Column(
                               children: [
-                                MiuixOverlayDropdownPreference(
-                                  title: '串流分辨率',
-                                  summary: Platform.isAndroid
-                                      ? (s.matchClientResolution
-                                            ? '被控电脑将匹配当前手机/平板显示区域的分辨率（优先原生切换，不支持时启用虚拟屏）'
-                                            : '固定档位保持原有串流上限；选“跟随本机分辨率”可让被控电脑匹配本机显示区域')
-                                      : null,
-                                  startAction: const OsmiumPrefIcon(
-                                    Icons.aspect_ratio_rounded,
+                                if (Platform.isAndroid) ...[
+                                  MiuixOverlayDropdownPreference(
+                                    title: '默认分辨率',
+                                    summary: s.displayResolutionMode == 1
+                                        ? '自动匹配本机全屏分辨率（物理屏不支持时启用独占虚拟屏并屏蔽物理屏）'
+                                        : '跟随被控电脑原有分辨率（会话内可随时切换系统分辨率或跟随主控端）',
+                                    startAction: const OsmiumPrefIcon(
+                                      Icons.desktop_windows_rounded,
+                                    ),
+                                    items: const ['跟随被控端', '跟随主控端'],
+                                    selectedIndex:
+                                        s.displayResolutionMode == 1 ? 1 : 0,
+                                    onSelectedIndexChange: (i) {
+                                      _update(
+                                        s.copyWith(
+                                          displayResolutionMode: i,
+                                          customHostWidth: 0,
+                                          customHostHeight: 0,
+                                        ),
+                                      );
+                                    },
                                   ),
-                                  items: [
-                                    ..._resolutions.map((r) => r.$1),
-                                    if (Platform.isAndroid) '跟随本机分辨率',
-                                  ],
+                                  const OsmiumCardDivider(),
+                                  MiuixOverlayDropdownPreference(
+                                    title: '默认缩放比例',
+                                    summary:
+                                        '与 Windows 显示设置缩放联动（默认 150%，断开后自动恢复原缩放）',
+                                    startAction: const OsmiumPrefIcon(
+                                      Icons.zoom_in_rounded,
+                                    ),
+                                    items: _scalePresets
+                                        .map(
+                                          (p) => p == 0
+                                              ? '原缩放'
+                                              : (p == 150
+                                                    ? '150%（默认）'
+                                                    : '$p%'),
+                                        )
+                                        .toList(),
+                                    selectedIndex: _scalePresets
+                                        .indexOf(s.displayScalePercent)
+                                        .clamp(0, _scalePresets.length - 1),
+                                    onSelectedIndexChange: (i) {
+                                      _update(
+                                        s.copyWith(
+                                          displayScalePercent: _scalePresets[i],
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                  const OsmiumCardDivider(),
+                                ],
+                                MiuixOverlayDropdownPreference(
+                                  title: '画质',
+                                  summary: '仅调整清晰度，保持当前屏幕比例不变',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.hd_outlined,
+                                  ),
+                                  items: _resolutions
+                                      .map((r) => r.$1)
+                                      .toList(),
                                   selectedIndex: _resolutionIndex(s),
                                   onSelectedIndexChange: (i) {
-                                    if (Platform.isAndroid &&
-                                        i == _resolutions.length) {
-                                      _update(
-                                        s.copyWith(matchClientResolution: true),
-                                      );
-                                      return;
-                                    }
                                     final res = _resolutions[i];
                                     _update(
                                       s.copyWith(
                                         desiredWidth: res.$2,
                                         desiredHeight: res.$3,
-                                        matchClientResolution: false,
                                       ),
                                     );
                                   },

@@ -315,22 +315,32 @@ class RemoteSessionController extends ChangeNotifier {
     return (width: max(480, outW), height: max(480, outH));
   }
 
-  static ({int width, int height}) resolveFallbackClientViewportResolution() {
+  /// Returns the full physical screen resolution of the device (excluding any
+  /// side rail / menu bar / system insets) so folding or unfolding the session
+  /// rail never triggers resolution switches.
+  static ({int width, int height}) resolveFullScreenClientResolution({
+    bool portrait = false,
+  }) {
     try {
       final views = PlatformDispatcher.instance.views;
       if (views.isNotEmpty) {
-        final phys = views.first.physicalSize;
-        if (phys.width > 0 && phys.height > 0) {
-          return normalizeClientViewportResolution(phys.width, phys.height);
+        final view = views.first;
+        // Prefer full hardware display size; fall back to view.physicalSize.
+        final displaySize = view.display.size;
+        final raw = (displaySize.width > 0 && displaySize.height > 0)
+            ? displaySize
+            : view.physicalSize;
+        if (raw.width > 0 && raw.height > 0) {
+          final longSide = max(raw.width, raw.height);
+          final shortSide = min(raw.width, raw.height);
+          final w = portrait ? shortSide : longSide;
+          final h = portrait ? longSide : shortSide;
+          return normalizeClientViewportResolution(w, h);
         }
       }
     } catch (_) {}
-    return (width: 1920, height: 1080);
+    return portrait ? (width: 1080, height: 1920) : (width: 1920, height: 1080);
   }
-
-  ({int width, int height})? _clientViewportPx;
-  ({int width, int height})? _lastSentClientMatchPx;
-  Timer? _clientViewportDebounce;
 
   bool _accessibilityServiceEnabled = false;
   bool get accessibilityServiceEnabled => _accessibilityServiceEnabled;
@@ -699,24 +709,13 @@ class RemoteSessionController extends ChangeNotifier {
                   : nativeExtSpec!.refreshRate)
               .clamp(30, 144)
           : 0;
-      final clientMatchRes =
-          !req.extendedDisplay &&
-              Platform.isAndroid &&
-              _settings.matchClientResolution
-          ? (_clientViewportPx ?? resolveFallbackClientViewportResolution())
-          : null;
       final effectiveSettings = req.extendedDisplay
           ? _settings.copyWith(
               desiredWidth: extWidth,
               desiredHeight: extHeight,
               desiredFps: extRefreshHz,
             )
-          : (clientMatchRes != null
-                ? _settings.copyWith(
-                    desiredWidth: clientMatchRes.width,
-                    desiredHeight: clientMatchRes.height,
-                  )
-                : _settings);
+          : _settings;
 
       preTransportFuture = _engineOpRunner<(int, String)?>(
         _createTransportOp(engineFactory, preStunHost, preStunPort),
@@ -1857,8 +1856,8 @@ class RemoteSessionController extends ChangeNotifier {
 
     if (Platform.isAndroid) {
       unawaited(refreshAccessibilityServiceStatus());
-      if (_settings.matchClientResolution && !isExtendedDisplay) {
-        _sendVideoParams(onRelay: _isVideoOnRelay);
+      if (!isExtendedDisplay && _settings.displayResolutionMode != 0) {
+        _sendDisplayMode();
       }
     }
 
@@ -2348,41 +2347,6 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendUnicodeText(_sessionHandle, text);
   }
 
-  void updateClientViewportPixels(double widthPx, double heightPx) {
-    if (!Platform.isAndroid || widthPx < 100 || heightPx < 100) return;
-    final norm = normalizeClientViewportResolution(widthPx, heightPx);
-    _clientViewportPx = norm;
-    if (!_settings.matchClientResolution ||
-        isExtendedDisplay ||
-        _sessionHandle == null) {
-      return;
-    }
-    final last = _lastSentClientMatchPx;
-    if (last != null &&
-        (norm.width - last.width).abs() < 8 &&
-        (norm.height - last.height).abs() < 8) {
-      return;
-    }
-    _clientViewportDebounce?.cancel();
-    _clientViewportDebounce = Timer(const Duration(milliseconds: 450), () {
-      if (_disposed ||
-          _sessionHandle == null ||
-          !_settings.matchClientResolution ||
-          isExtendedDisplay) {
-        return;
-      }
-      final cur = _clientViewportPx;
-      final sent = _lastSentClientMatchPx;
-      if (cur != null &&
-          sent != null &&
-          (cur.width - sent.width).abs() < 8 &&
-          (cur.height - sent.height).abs() < 8) {
-        return;
-      }
-      _sendVideoParams(onRelay: _isVideoOnRelay);
-    });
-  }
-
   Future<bool> refreshAccessibilityServiceStatus() async {
     if (!Platform.isAndroid) return false;
     final enabled = await platformBridge.isAccessibilityKeyboardServiceEnabled();
@@ -2393,9 +2357,9 @@ class RemoteSessionController extends ChangeNotifier {
     return enabled;
   }
 
-  void setAccessibilityKeyInterceptActive(bool active) {
+  void setAccessibilityKeyInterceptActive(bool active, {bool force = false}) {
     if (!Platform.isAndroid) return;
-    if (_a11yInterceptActive == active) return;
+    if (!force && _a11yInterceptActive == active) return;
     _a11yInterceptActive = active;
     unawaited(platformBridge.setAccessibilityKeyInterceptActive(active));
     if (!active) {
@@ -2419,7 +2383,7 @@ class RemoteSessionController extends ChangeNotifier {
     final recent = _recentA11yKeys[spec.vk];
     if (recent != null &&
         recent.isDown == isDown &&
-        nowMs - recent.atMs <= 120) {
+        nowMs - recent.atMs <= 150) {
       return true;
     }
     if (_a11yInterceptActive && isDown && _a11yHeldVks.contains(spec.vk)) {
@@ -2428,56 +2392,63 @@ class RemoteSessionController extends ChangeNotifier {
     return false;
   }
 
-  void applySettings(OsmiumSettings next, {bool updateVideo = false}) {
-    final matchChanged =
-        next.matchClientResolution != _settings.matchClientResolution;
+  void applySettings(
+    OsmiumSettings next, {
+    bool updateVideo = false,
+    bool updateDisplayMode = false,
+    bool explicitScaleChange = false,
+  }) {
     _settings = next;
     chatService.setLocalEnabled(next.enableRemoteChat);
-    if (matchChanged) {
-      _clientViewportDebounce?.cancel();
-      if (!next.matchClientResolution) {
-        _lastSentClientMatchPx = null;
-      }
+    if (updateDisplayMode) {
+      _sendDisplayMode(explicitScaleChange: explicitScaleChange);
     }
     if (updateVideo) _sendVideoParams(onRelay: _isVideoOnRelay);
     notifyListeners();
+  }
+
+  void _sendDisplayMode({bool explicitScaleChange = false}) {
+    final session = _sessionHandle;
+    if (!Platform.isAndroid || session == null || isExtendedDisplay) return;
+    final mode = _settings.displayResolutionMode.clamp(0, 2);
+    var width = 0;
+    var height = 0;
+    var scalePercent = _settings.displayScalePercent;
+
+    if (mode == 1) {
+      final full = resolveFullScreenClientResolution(
+        portrait: _orientationMode == 1,
+      );
+      width = full.width;
+      height = full.height;
+    } else if (mode == 2) {
+      width = _settings.customHostWidth;
+      height = _settings.customHostHeight;
+    } else {
+      // FollowHost: restore host's original scale unless the user explicitly
+      // tapped a Windows DPI scale option while in FollowHost mode.
+      if (!explicitScaleChange) {
+        scalePercent = 0;
+      }
+    }
+
+    engine.setDisplayMode(
+      session,
+      mode: mode,
+      width: width,
+      height: height,
+      scalePercent: scalePercent,
+    );
   }
 
   void _sendVideoParams({required bool onRelay, bool keepSizeAndFps = false}) {
     final session = _sessionHandle;
     if (session == null) return;
     final settings = _settings;
-    final matchClient =
-        Platform.isAndroid &&
-        !isExtendedDisplay &&
-        settings.matchClientResolution;
 
-    int targetWidth;
-    int targetHeight;
-    if (keepSizeAndFps) {
-      targetWidth = -1;
-      targetHeight = -1;
-    } else if (matchClient) {
-      final resolved =
-          _clientViewportPx ?? resolveFallbackClientViewportResolution();
-      targetWidth = resolved.width;
-      targetHeight = resolved.height;
-      _lastSentClientMatchPx = resolved;
-    } else {
-      targetWidth = settings.desiredWidth;
-      targetHeight = settings.desiredHeight;
-      _lastSentClientMatchPx = null;
-    }
-
-    final baseBitrateKbps =
-        (settings.autoBitrate && matchClient && targetWidth > 0 && targetHeight > 0)
-            ? OsmiumSettings.recommendedBitrateKbps(
-                targetWidth,
-                targetHeight,
-                settings.desiredFps,
-                yuv444: settings.enableYuv444,
-              ).clamp(1000, settings.maxBitrateKbps)
-            : settings.streamBitrateKbps;
+    final int targetWidth = keepSizeAndFps ? -1 : settings.desiredWidth;
+    final int targetHeight = keepSizeAndFps ? -1 : settings.desiredHeight;
+    final baseBitrateKbps = settings.streamBitrateKbps;
 
     engine.updateVideoParams(
       session,
@@ -2492,7 +2463,7 @@ class RemoteSessionController extends ChangeNotifier {
           : baseBitrateKbps,
       hdr: settings.enableHdr,
       yuv444: settings.enableYuv444,
-      matchClientResolution: matchClient && !keepSizeAndFps,
+      matchClientResolution: false,
     );
   }
 
@@ -2751,9 +2722,6 @@ class RemoteSessionController extends ChangeNotifier {
       );
     }
 
-    _clientViewportDebounce?.cancel();
-    _clientViewportDebounce = null;
-    _lastSentClientMatchPx = null;
     _a11yHeldVks.clear();
     _recentA11yKeys.clear();
     if (_a11yInterceptActive) {

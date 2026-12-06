@@ -1634,6 +1634,23 @@ extern "C"
         OsmiumMobile_UpdateVideoParamsEx(session, w, h, fps, bitrateKbps, hdr, yuv444, 0);
     }
 
+    void OsmiumMobile_SetDisplayMode(
+        void* session,
+        int32_t mode,
+        int32_t width,
+        int32_t height,
+        int32_t scalePercent)
+    {
+        if (!session) return;
+        auto* ctx = static_cast<MobileSessionContext*>(session);
+        osmium::proto::ControlDisplayModePayload pkt{};
+        pkt.mode = mode;
+        pkt.width = width;
+        pkt.height = height;
+        pkt.scalePercent = scalePercent;
+        ctx->SendMustExecuteAction(osmium::proto::AppPacketType::ControlDisplayMode, &pkt, sizeof(pkt));
+    }
+
     void OsmiumMobile_SetMouseMode(void* session, int32_t mouseMode, int32_t hideHostCursor)
     {
         if (!session) return;

@@ -343,8 +343,63 @@ class WinKeys {
   /// Maps an Android `KeyEvent` keyCode (+ Linux scanCode) intercepted by the
   /// accessibility service to the Windows virtual key + scan code table above.
   static WinKeySpec? fromAndroidKey(int keyCode, int scanCode) {
-    if (keyCode == 4 && scanCode == 1) {
-      return esc;
+    // Check Linux evdev scanCode first for system keys that Android tablet ROMs
+    // frequently remap (e.g. Win -> HOME/SEARCH/ASSIST, Esc -> BACK).
+    switch (scanCode) {
+      case 1:
+        return esc;
+      case 15:
+        return tab;
+      case 29:
+        return lCtrl;
+      case 42:
+        return lShift;
+      case 54:
+        return rShift;
+      case 56:
+        return lAlt;
+      case 57:
+        return space;
+      case 58:
+        return capsLock;
+      case 59:
+        return f1;
+      case 60:
+        return f2;
+      case 61:
+        return f3;
+      case 62:
+        return f4;
+      case 63:
+        return f5;
+      case 64:
+        return f6;
+      case 65:
+        return f7;
+      case 66:
+        return f8;
+      case 67:
+        return f9;
+      case 68:
+        return f10;
+      case 87:
+        return f11;
+      case 88:
+        return f12;
+      case 97:
+        return rCtrl;
+      case 100:
+        return rAlt;
+      case 125:
+        return lWin;
+      case 126:
+        return rWin;
+      case 127:
+        return contextMenu;
+    }
+    if (keyCode == 84 || keyCode == 219) {
+      // KEYCODE_SEARCH / KEYCODE_ASSIST on physical Android-mode Bluetooth keyboards
+      return lWin;
     }
     return _byAndroidKeyCode[keyCode];
   }
@@ -361,6 +416,8 @@ class WinKeys {
     58: rAlt, // KEYCODE_ALT_RIGHT
     117: lWin, // KEYCODE_META_LEFT
     118: rWin, // KEYCODE_META_RIGHT
+    84: lWin, // KEYCODE_SEARCH (BT Android-mode Win/Cmd key)
+    219: lWin, // KEYCODE_ASSIST
     82: contextMenu, // KEYCODE_MENU
     62: space, // KEYCODE_SPACE
     66: enter, // KEYCODE_ENTER

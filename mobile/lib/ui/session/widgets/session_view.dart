@@ -113,6 +113,7 @@ class _SessionViewState extends State<SessionView>
   final GlobalKey _precisionDockBoundsKey = GlobalKey();
   bool _railFolded = _savedRailFolded;
   bool _appResumed = true;
+  bool _softKeyboardVisible = false;
 
   // The last host focus the IME came up for, and whether the IME is up only
   // because of it (so focus leaving may take it down again).
@@ -137,10 +138,10 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.addListener(_onTextFocus);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _onFirstFrame();
-    _syncAccessibilityIntercept();
+    _syncAccessibilityIntercept(force: true);
   }
 
-  void _syncAccessibilityIntercept() {
+  void _syncAccessibilityIntercept({bool force = false}) {
     if (!Platform.isAndroid) return;
     final active =
         mounted &&
@@ -149,9 +150,9 @@ class _SessionViewState extends State<SessionView>
         !widget.panelOpen &&
         !widget.chatOpen &&
         !widget.touchEditorOpen &&
-        widget.keyboardMode == KeyboardOverlayMode.none &&
+        !_softKeyboardVisible &&
         widget.signals.phase.value == SessionPhase.streaming;
-    widget.controller.setAccessibilityKeyInterceptActive(active);
+    widget.controller.setAccessibilityKeyInterceptActive(active, force: force);
   }
 
   @override
@@ -164,7 +165,7 @@ class _SessionViewState extends State<SessionView>
     } else if (Platform.isAndroid) {
       unawaited(widget.controller.refreshAccessibilityServiceStatus());
     }
-    _syncAccessibilityIntercept();
+    _syncAccessibilityIntercept(force: nextResumed);
   }
 
   bool _onHardwareKey(KeyEvent event) {
@@ -351,6 +352,14 @@ class _SessionViewState extends State<SessionView>
               : SessionRail.portraitHeight + pad.bottom)
         : 0.0;
 
+    final imeVisible = MediaQuery.viewInsetsOf(context).bottom > 48;
+    if (_softKeyboardVisible != imeVisible) {
+      _softKeyboardVisible = imeVisible;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncAccessibilityIntercept();
+      });
+    }
+
     // The session glass is always dark; Miuix switches, sliders and glass
     // rows must draw for it whatever the app theme is.
     return MiuixTheme(
@@ -368,39 +377,24 @@ class _SessionViewState extends State<SessionView>
               context: context,
               removeRight: railRightInset > 0,
               removeBottom: railBottomInset > 0,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final dpr = MediaQuery.devicePixelRatioOf(context);
-                  if (Platform.isAndroid &&
-                      constraints.maxWidth.isFinite &&
-                      constraints.maxHeight.isFinite &&
-                      constraints.maxWidth > 0 &&
-                      constraints.maxHeight > 0) {
-                    widget.controller.updateClientViewportPixels(
-                      constraints.maxWidth * dpr,
-                      constraints.maxHeight * dpr,
-                    );
-                  }
-                  return ClipRect(
-                    child: TouchControlLayer(
-                      controller: widget.controller,
-                      signals: widget.signals,
-                      videoReveal: _videoReveal,
-                      controlMode: settings.controlMode,
-                      displayMode: settings.displayMode,
-                      devicePixelRatio: dpr,
-                      sensitivity: settings.cursorSensitivity,
-                      cursorScale: settings.cursorScale,
-                      magnifierEnabled: settings.precisionMagnifierEnabled,
-                      showPrecisionDock: settings.precisionDockEnabled,
-                      precisionDockBoundsKey: _precisionDockBoundsKey,
-                      pinchZoomEnabled: settings.pinchZoomEnabled,
-                      enableHaptics: settings.enableHaptics,
-                      onUserInteraction: () {},
-                      keyboardBar: _keyboardBar,
-                    ),
-                  );
-                },
+              child: ClipRect(
+                child: TouchControlLayer(
+                  controller: widget.controller,
+                  signals: widget.signals,
+                  videoReveal: _videoReveal,
+                  controlMode: settings.controlMode,
+                  displayMode: settings.displayMode,
+                  devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
+                  sensitivity: settings.cursorSensitivity,
+                  cursorScale: settings.cursorScale,
+                  magnifierEnabled: settings.precisionMagnifierEnabled,
+                  showPrecisionDock: settings.precisionDockEnabled,
+                  precisionDockBoundsKey: _precisionDockBoundsKey,
+                  pinchZoomEnabled: settings.pinchZoomEnabled,
+                  enableHaptics: settings.enableHaptics,
+                  onUserInteraction: () {},
+                  keyboardBar: _keyboardBar,
+                ),
               ),
             ),
           ),

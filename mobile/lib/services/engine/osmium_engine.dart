@@ -799,6 +799,17 @@ class OsmiumEngine {
     );
   }
 
+  void setDisplayMode(
+    Pointer<Void>? session, {
+    required int mode,
+    required int width,
+    required int height,
+    required int scalePercent,
+  }) {
+    if (session == null || session == nullptr) return;
+    _bindings?.setDisplayMode(session, mode, width, height, scalePercent);
+  }
+
   void setMouseMode(
     Pointer<Void>? session, {
     required int mouseMode,

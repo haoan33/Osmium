@@ -64,6 +64,7 @@ namespace osmium::proto
         HostCursorShape = 0x42,
         HostGamepadRumble = 0x43,
         ChatData = 0x44,
+        ControlDisplayMode = 0x45,
         KcpSegment = 0x50,
         P2pUpgradeControl = 0x51,
         P2pPathProbe = 0x52
@@ -379,6 +380,22 @@ namespace osmium::proto
         int32_t enableYuv444;
     };
 
+    enum class DisplayResolutionMode : int32_t
+    {
+        FollowHost = 0,
+        FollowClient = 1,
+        Custom = 2
+    };
+
+    struct ControlDisplayModePayload
+    {
+        AppPacketHeader hdr;
+        int32_t mode;
+        int32_t width;
+        int32_t height;
+        int32_t scalePercent;
+    };
+
     struct ControlMouseModePayload
     {
         AppPacketHeader hdr;
@@ -471,6 +488,7 @@ namespace osmium::proto
         case AppPacketType::InputUnicodeText:
         case AppPacketType::ControlSwitchDisplay:
         case AppPacketType::ControlVideoParams:
+        case AppPacketType::ControlDisplayMode:
         case AppPacketType::ControlMouseMode:
         case AppPacketType::ControlTextFocus:
         case AppPacketType::ControlVirtualAudio:

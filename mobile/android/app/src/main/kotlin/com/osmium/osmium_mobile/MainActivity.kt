@@ -384,17 +384,17 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        ExternalKeyboardBridge.setActivityForegroundFocused(hasWindowFocus())
+        ExternalKeyboardBridge.setActivityResumed(true)
     }
 
     override fun onPause() {
-        ExternalKeyboardBridge.setActivityForegroundFocused(false)
+        ExternalKeyboardBridge.setActivityResumed(false)
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        ExternalKeyboardBridge.setActivityForegroundFocused(hasFocus)
+        ExternalKeyboardBridge.onActivityWindowFocusChanged(hasFocus)
         if (!hasFocus) inputBridge.setGamepadRumble(0, 0)
         if (hasFocus && pointerCaptureDesired) {
             applyPointerCaptureOnTarget()
@@ -455,6 +455,9 @@ class MainActivity : FlutterActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (ExternalKeyboardBridge.wasRecentlyIntercepted(event)) {
+            return true
+        }
+        if (ExternalKeyboardBridge.handleActivityKeyEventFallback(event)) {
             return true
         }
         if (inputBridge.handleGamepadKeyEvent(event)) {
@@ -568,7 +571,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         ExternalKeyboardBridge.setSessionInterceptActive(false)
-        ExternalKeyboardBridge.setActivityForegroundFocused(false)
+        ExternalKeyboardBridge.setActivityResumed(false)
         ExternalKeyboardBridge.attachInputBridge(null)
         chatAudioBridge.destroy()
         setLowLatencyWifiLock(false)

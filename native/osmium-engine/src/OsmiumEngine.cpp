@@ -301,10 +301,19 @@ namespace
         std::atomic<uint8_t> audioQualityPreset{0};
         std::atomic<uint16_t> audioRequestedBitrateKbps{0};
 
+        struct HostDisplayModeRequest
+        {
+            proto::DisplayResolutionMode mode = proto::DisplayResolutionMode::FollowHost;
+            int32_t width = 0;
+            int32_t height = 0;
+            int32_t scalePercent = 0;
+        };
+
         std::mutex cfgMutex;
         int32_t activeDisplayIndex = 0;
         HostVideoSettings requestedVideoSettings;
         HostVideoSettings videoSettings;
+        HostDisplayModeRequest requestedDisplayMode;
         int32_t lastVddWarnW = 0;
         int32_t lastVddWarnH = 0;
         bool lastHostHdr = false;
@@ -471,6 +480,18 @@ namespace
             }
         }
 
+        const int32_t activeDpiScale = ctx->isExtendedDisplay
+                                           ? 100
+                                           : ctx->displayModeCtrl.GetActiveDpiScalePercent(
+                                               activeIdx, ctx->capture.GetDeviceName());
+        const int32_t activeResMode = ctx->isExtendedDisplay
+                                          ? 0
+                                          : ctx->displayModeCtrl.GetActiveModeId();
+        const auto supportedResolutions = ctx->isExtendedDisplay
+                                              ? std::vector<std::pair<int32_t, int32_t>>{}
+                                              : ctx->displayModeCtrl.GetSupportedResolutions(
+                                                  activeIdx, ctx->capture.GetDeviceName());
+
         std::ostringstream oss;
         oss << "{\"activeDisplayIndex\":" << activeIdx
             << ",\"transportRoute\":" << ctx->transport->GetTransportRoute()
@@ -480,6 +501,8 @@ namespace
             << ",\"streamHeight\":" << streamH
             << ",\"fps\":" << video.fps
             << ",\"bitrateKbps\":" << video.bitrateKbps
+            << ",\"displayScale\":" << activeDpiScale
+            << ",\"displayResMode\":" << activeResMode
             << ",\"hostHdrEnabled\":" << (hostHdrEnabled ? "true" : "false")
             << ",\"hdr\":" << (hdr ? "true" : "false")
             << ",\"yuv444\":" << (yuv444 ? "true" : "false")
@@ -519,6 +542,7 @@ namespace
         }
 
         size_t maxDisp = std::min<size_t>(reportedDisplays.size(), 8);
+        constexpr size_t kReserveForModes = 260;
         for (size_t i = 0; i < maxDisp; ++i)
         {
             const auto& d = reportedDisplays[i];
@@ -531,6 +555,19 @@ namespace
                 << ",\"isPrimary\":" << (d.isPrimary ? "true" : "false")
                 << ",\"name\":\"" << EscapeJson(d.name) << "\""
                 << ",\"deviceName\":\"" << EscapeJson(d.deviceName) << "\"}";
+            std::string itemStr = item.str();
+            if (oss.str().size() + itemStr.size() + kReserveForModes > proto::kMaxVideoChunkPayload)
+            {
+                break;
+            }
+            oss << itemStr;
+        }
+        oss << "],\"supportedResolutions\":[";
+        for (size_t i = 0; i < supportedResolutions.size(); ++i)
+        {
+            std::ostringstream item;
+            if (i > 0) item << ",";
+            item << "\"" << supportedResolutions[i].first << "x" << supportedResolutions[i].second << "\"";
             std::string itemStr = item.str();
             if (oss.str().size() + itemStr.size() + 4 > proto::kMaxVideoChunkPayload)
             {
@@ -1245,11 +1282,13 @@ namespace
             int dispIdx = 0;
             bool capCursor = false;
             HostVideoSettings settings;
+            HostSessionContext::HostDisplayModeRequest dispReq;
             const bool displaySwitched = ctx->displaySwitchRequested.exchange(false, std::memory_order_acq_rel);
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                 dispIdx = ctx->activeDisplayIndex;
                 settings = ctx->videoSettings;
+                dispReq = ctx->requestedDisplayMode;
                 ApplyHostMouseModeLocked(ctx);
                 capCursor = ctx->virtualMouseRequested || !ctx->hideHostCursorInHostMode;
             }
@@ -1270,7 +1309,23 @@ namespace
                     needCaptureInit = true;
                 }
 
-                if (settings.matchClientResolution && settings.width > 0 && settings.height > 0)
+                // Backwards compatibility if an older client used kVideoParamsFlagMatchClientResolution
+                // without sending ControlDisplayMode.
+                if (dispReq.mode == proto::DisplayResolutionMode::FollowHost &&
+                    settings.matchClientResolution && settings.width > 0 && settings.height > 0)
+                {
+                    dispReq.mode = proto::DisplayResolutionMode::FollowClient;
+                    dispReq.width = settings.width;
+                    dispReq.height = settings.height;
+                    if (dispReq.scalePercent <= 0) dispReq.scalePercent = 150;
+                }
+
+                const bool shouldInvokeDisplayCtrl =
+                    dispReq.mode != proto::DisplayResolutionMode::FollowHost ||
+                    dispReq.scalePercent > 0 ||
+                    ctx->displayModeCtrl.IsActive();
+
+                if (shouldInvokeDisplayCtrl)
                 {
                     const std::wstring currentDeviceForMatch =
                         (!displaySwitched && dispIdx == ctx->capture.GetDisplayIndex())
@@ -1279,22 +1334,40 @@ namespace
                     const auto matchRes = ctx->displayModeCtrl.Apply(
                         dispIdx,
                         currentDeviceForMatch,
-                        settings.width,
-                        settings.height,
+                        dispReq.mode,
+                        dispReq.width,
+                        dispReq.height,
                         settings.fps,
+                        dispReq.scalePercent,
                         beforeTopologyChange);
+
                     if (matchRes.status == HostDisplayMatchStatus::AppliedPhysical ||
                         matchRes.status == HostDisplayMatchStatus::AppliedVirtual ||
+                        matchRes.status == HostDisplayMatchStatus::AppliedScaleOnly ||
+                        matchRes.status == HostDisplayMatchStatus::Restored ||
                         matchRes.status == HostDisplayMatchStatus::Unchanged)
                     {
-                        if (ctx->displayModeCtrl.IsActive())
+                        if (ctx->displayModeCtrl.IsUsingVirtualDisplay() ||
+                            matchRes.status == HostDisplayMatchStatus::AppliedPhysical)
                         {
                             dispIdx = matchRes.displayIndex;
                             captureTargetDevice = matchRes.targetDeviceName;
                         }
+                        else if (matchRes.status == HostDisplayMatchStatus::Restored)
+                        {
+                            dispIdx = matchRes.displayIndex;
+                            captureTargetDevice.clear();
+                            std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            ctx->activeDisplayIndex = dispIdx;
+                        }
                         if (matchRes.topologyOrModeChanged)
                         {
                             needCaptureInit = true;
+                        }
+                        if (matchRes.topologyOrModeChanged ||
+                            matchRes.status == HostDisplayMatchStatus::AppliedScaleOnly)
+                        {
+                            NotifyHostStatusDirty(ctx, true, false);
                         }
                         {
                             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
@@ -1311,27 +1384,15 @@ namespace
                         if (matchRes.status == HostDisplayMatchStatus::VddUnavailable)
                         {
                             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                            if (ctx->lastVddWarnW != settings.width || ctx->lastVddWarnH != settings.height)
+                            if (ctx->lastVddWarnW != dispReq.width || ctx->lastVddWarnH != dispReq.height)
                             {
-                                ctx->lastVddWarnW = settings.width;
-                                ctx->lastVddWarnH = settings.height;
+                                ctx->lastVddWarnW = dispReq.width;
+                                ctx->lastVddWarnH = dispReq.height;
                                 ctx->lastActionMsg = "CLIENT_RES_VDD_UNAVAILABLE";
                                 ++ctx->lastActionSeq;
                             }
+                            NotifyHostStatusDirty(ctx, false, false);
                         }
-                    }
-                }
-                else if (ctx->displayModeCtrl.IsActive())
-                {
-                    const auto restoreRes = ctx->displayModeCtrl.Restore(beforeTopologyChange);
-                    dispIdx = restoreRes.displayIndex;
-                    captureTargetDevice.clear();
-                    needCaptureInit = true;
-                    {
-                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                        ctx->activeDisplayIndex = dispIdx;
-                        ctx->lastVddWarnW = 0;
-                        ctx->lastVddWarnH = 0;
                     }
                 }
                 else
@@ -1436,14 +1497,23 @@ namespace
                 maxH = hasRequestedSize ? std::min(maxH, profile.height) : profile.height;
                 outFps = std::min(outFps, profile.fps);
             }
+            // Quality ceiling scales capture resolution strictly preserving the host display aspect ratio
+            // (landscape or portrait, 16:10, 3:2, 16:9, ultrawide, etc.).
             int outW = capW;
             int outH = capH;
-            if (maxW > 0 && maxH > 0 && (capW > maxW || capH > maxH))
+            if (maxW > 0 && maxH > 0)
             {
-                const double scale = std::min(static_cast<double>(maxW) / capW,
-                                              static_cast<double>(maxH) / capH);
-                outW = std::max(256, static_cast<int>(capW * scale) & ~1);
-                outH = std::max(144, static_cast<int>(capH * scale) & ~1);
+                const int capLong = std::max(capW, capH);
+                const int capShort = std::min(capW, capH);
+                const int maxLong = std::max(maxW, maxH);
+                const int maxShort = std::min(maxW, maxH);
+                if (capLong > maxLong || capShort > maxShort)
+                {
+                    const double scale = std::min(static_cast<double>(maxLong) / capLong,
+                                                  static_cast<double>(maxShort) / capShort);
+                    outW = std::max(256, static_cast<int>(std::lround(capW * scale)) & ~1);
+                    outH = std::max(144, static_cast<int>(std::lround(capH * scale)) & ~1);
+                }
             }
             if (!ctx->encoder.Initialize(capW, capH, outW, outH, outFps, openBitrateKbps, codecPref,
                                          ctx->config.encoderPreference, effectiveHdr, settings.yuv444, captureDevice,
@@ -2913,6 +2983,35 @@ namespace
                         if (settings == previous) ctx->bitrateLimitChanged.store(true);
                         else ctx->reconfigNeeded.store(true);
                     }
+                }
+                else if (type == proto::AppPacketType::ControlDisplayMode && plain.size() >= sizeof(
+                    proto::ControlDisplayModePayload))
+                {
+                    if (ctx->isExtendedDisplay)
+                    {
+                        continue;
+                    }
+                    const auto* p = reinterpret_cast<const proto::ControlDisplayModePayload*>(plain.data());
+                    proto::DisplayResolutionMode reqMode = proto::DisplayResolutionMode::FollowHost;
+                    if (p->mode == static_cast<int32_t>(proto::DisplayResolutionMode::FollowClient))
+                    {
+                        reqMode = proto::DisplayResolutionMode::FollowClient;
+                    }
+                    else if (p->mode == static_cast<int32_t>(proto::DisplayResolutionMode::Custom))
+                    {
+                        reqMode = proto::DisplayResolutionMode::Custom;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                        ctx->requestedDisplayMode.mode = reqMode;
+                        ctx->requestedDisplayMode.width = p->width;
+                        ctx->requestedDisplayMode.height = p->height;
+                        ctx->requestedDisplayMode.scalePercent = p->scalePercent;
+                        ctx->requestedVideoSettings.matchClientResolution = false;
+                        ctx->videoSettings.matchClientResolution = false;
+                    }
+                    ctx->reconfigNeeded.store(true);
+                    NotifyHostStatusDirty(ctx, true, false);
                 }
                 else if (type == proto::AppPacketType::ControlMouseMode && plain.size() >= sizeof(
                     proto::ControlMouseModePayload))
