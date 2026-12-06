@@ -151,8 +151,20 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         )
     }
 
+    private var lastLoggedCaptureDeviceId = -1
+    private var lastLoggedCaptureSource = 0
+
     fun handleCapturedPointerEvent(event: MotionEvent): Boolean {
         val sink = eventSink ?: return false
+        if (event.deviceId != lastLoggedCaptureDeviceId || event.source != lastLoggedCaptureSource) {
+            lastLoggedCaptureDeviceId = event.deviceId
+            lastLoggedCaptureSource = event.source
+            val devName = InputDevice.getDevice(event.deviceId)?.name ?: "unknown"
+            Log.d(
+                TAG,
+                "captured event deviceId=${event.deviceId} name=$devName source=0x${event.source.toString(16)}"
+            )
+        }
         if ((event.source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD) {
             return handleCapturedTouchpadEvent(event, sink)
         }
@@ -207,9 +219,11 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         if (deviceId == tpCachedDeviceId) return
         tpCachedDeviceId = deviceId
         val dev = InputDevice.getDevice(deviceId)
-        val rx = dev?.getMotionRange(MotionEvent.AXIS_X)
-        val ry = dev?.getMotionRange(MotionEvent.AXIS_Y)
-        // Prefer physical resolution (units/mm -> ~12 logical px per mm); fall back to range normalization.
+        val rx = dev?.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_TOUCHPAD)
+            ?: dev?.getMotionRange(MotionEvent.AXIS_X)
+        val ry = dev?.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_TOUCHPAD)
+            ?: dev?.getMotionRange(MotionEvent.AXIS_Y)
+        // Prefer physical resolution (units/mm -> ~12.5 logical px per mm); fall back to range normalization.
         val resX = rx?.resolution ?: 0f
         val resY = ry?.resolution ?: 0f
         if (resX > 0.5f && resY > 0.5f) {
@@ -228,6 +242,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpScaleY = 1f
             }
         }
+        Log.d(
+            TAG,
+            "touchpad scale deviceId=$deviceId res=($resX,$resY) range=(${rx?.range},${ry?.range}) scale=($tpScaleX,$tpScaleY)"
+        )
     }
 
     private fun computeCentroid(event: MotionEvent, excludeIndex: Int = -1): Pair<Float, Float> {
@@ -659,6 +677,9 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         tpMultiDeltaY = 0f
         tpMultiSwipeTriggered = false
         tpLastSingleTapUpMs = 0L
+        tpCachedDeviceId = -1
+        lastLoggedCaptureDeviceId = -1
+        lastLoggedCaptureSource = 0
         emitButtonDiff(0)
     }
 

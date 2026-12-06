@@ -359,6 +359,36 @@ class MainActivity : FlutterActivity() {
         return findFlutterView(root) ?: window.currentFocus ?: window.decorView
     }
 
+    private fun requestRawTouchpadPointerCapture(target: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        try {
+            val method = View::class.java.getMethod(
+                "requestPointerCapture",
+                Int::class.javaPrimitiveType
+            )
+            val absoluteMode = try {
+                View::class.java.getField("POINTER_CAPTURE_MODE_ABSOLUTE").getInt(null)
+            } catch (_: Exception) {
+                1 // android.view.View.POINTER_CAPTURE_MODE_ABSOLUTE (Android 17 / API 37)
+            }
+            method.invoke(target, absoluteMode)
+            android.util.Log.d(
+                "OsmiumTouchpad",
+                "Requested pointer capture in ABSOLUTE mode ($absoluteMode)"
+            )
+            return
+        } catch (_: NoSuchMethodException) {
+            // Android <= 16: zero-arg requestPointerCapture() already delivers raw SOURCE_TOUCHPAD events.
+        } catch (e: Exception) {
+            android.util.Log.w(
+                "OsmiumTouchpad",
+                "requestPointerCapture(ABSOLUTE) failed, falling back",
+                e
+            )
+        }
+        target.requestPointerCapture()
+    }
+
     private fun applyPointerCaptureOnTarget() {
         if (!pointerCaptureDesired || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val target = findPointerCaptureTarget()
@@ -376,7 +406,7 @@ class MainActivity : FlutterActivity() {
         target.post {
             if (pointerCaptureDesired && hasWindowFocus()) {
                 if (!target.hasFocus()) target.requestFocus()
-                target.requestPointerCapture()
+                requestRawTouchpadPointerCapture(target)
             }
         }
     }
