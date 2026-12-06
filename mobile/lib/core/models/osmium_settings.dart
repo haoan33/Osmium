@@ -74,9 +74,11 @@ class OsmiumSettings {
     this.precisionDockEnabled = true,
     this.pinchZoomEnabled = true,
     this.autoShowIme = false,
+    this.externalKeyboardShortcutForwarding = false,
     this.enableHaptics = true,
     this.desiredWidth = 1920,
     this.desiredHeight = 1080,
+    this.matchClientResolution = false,
     this.desiredFps = 60,
     this.desiredBitrateKbps = 12000,
     this.autoBitrate = true,
@@ -111,9 +113,11 @@ class OsmiumSettings {
   final bool precisionDockEnabled;
   final bool pinchZoomEnabled;
   final bool autoShowIme;
+  final bool externalKeyboardShortcutForwarding;
   final bool enableHaptics;
   final int desiredWidth;
   final int desiredHeight;
+  final bool matchClientResolution;
   final int desiredFps;
   final int desiredBitrateKbps;
   final bool autoBitrate;
@@ -212,9 +216,11 @@ class OsmiumSettings {
     bool? precisionDockEnabled,
     bool? pinchZoomEnabled,
     bool? autoShowIme,
+    bool? externalKeyboardShortcutForwarding,
     bool? enableHaptics,
     int? desiredWidth,
     int? desiredHeight,
+    bool? matchClientResolution,
     int? desiredFps,
     int? desiredBitrateKbps,
     bool? autoBitrate,
@@ -248,9 +254,14 @@ class OsmiumSettings {
       precisionDockEnabled: precisionDockEnabled ?? this.precisionDockEnabled,
       pinchZoomEnabled: pinchZoomEnabled ?? this.pinchZoomEnabled,
       autoShowIme: autoShowIme ?? this.autoShowIme,
+      externalKeyboardShortcutForwarding:
+          externalKeyboardShortcutForwarding ??
+          this.externalKeyboardShortcutForwarding,
       enableHaptics: enableHaptics ?? this.enableHaptics,
       desiredWidth: desiredWidth ?? this.desiredWidth,
       desiredHeight: desiredHeight ?? this.desiredHeight,
+      matchClientResolution:
+          matchClientResolution ?? this.matchClientResolution,
       desiredFps: desiredFps ?? this.desiredFps,
       desiredBitrateKbps: desiredBitrateKbps ?? this.desiredBitrateKbps,
       autoBitrate: autoBitrate ?? this.autoBitrate,
@@ -286,9 +297,11 @@ class OsmiumSettings {
     'precisionDockEnabled': precisionDockEnabled,
     'pinchZoomEnabled': pinchZoomEnabled,
     'autoShowIme': autoShowIme,
+    'externalKeyboardShortcutForwarding': externalKeyboardShortcutForwarding,
     'enableHaptics': enableHaptics,
     'desiredWidth': desiredWidth,
     'desiredHeight': desiredHeight,
+    'matchClientResolution': matchClientResolution,
     'desiredFps': desiredFps,
     'desiredBitrateKbps': desiredBitrateKbps,
     'autoBitrate': autoBitrate,
@@ -339,9 +352,12 @@ class OsmiumSettings {
       precisionDockEnabled: json['precisionDockEnabled'] != false,
       pinchZoomEnabled: json['pinchZoomEnabled'] != false,
       autoShowIme: json['autoShowIme'] == true,
+      externalKeyboardShortcutForwarding:
+          json['externalKeyboardShortcutForwarding'] == true,
       enableHaptics: json['enableHaptics'] != false,
       desiredWidth: (json['desiredWidth'] as num?)?.toInt() ?? 1920,
       desiredHeight: (json['desiredHeight'] as num?)?.toInt() ?? 1080,
+      matchClientResolution: json['matchClientResolution'] == true,
       desiredFps: ((json['desiredFps'] as num?)?.toInt() ?? 60).clamp(
         OsmiumConstants.minStreamFps,
         OsmiumConstants.maxStreamFps,

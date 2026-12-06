@@ -11,6 +11,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -139,6 +140,7 @@ class MainActivity : FlutterActivity() {
                 inputBridge.emitSurfaceChanged(handleId)
             }
         }
+        ExternalKeyboardBridge.attachInputBridge(inputBridge)
 
         EventChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -286,6 +288,39 @@ class MainActivity : FlutterActivity() {
                 "chatIsWavPlaying" -> {
                     result.success(chatAudioBridge.isPlaying())
                 }
+                "isAccessibilityKeyboardServiceEnabled" -> {
+                    result.success(ExternalKeyboardBridge.isServiceEnabled(this))
+                }
+                "setAccessibilityKeyInterceptActive" -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    ExternalKeyboardBridge.setSessionInterceptActive(active)
+                    result.success(ExternalKeyboardBridge.shouldInterceptNow())
+                }
+                "openAccessibilitySettings" -> {
+                    try {
+                        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+                "openAppDetailsSettings" -> {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", packageName, null)
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -347,8 +382,19 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        ExternalKeyboardBridge.setActivityForegroundFocused(hasWindowFocus())
+    }
+
+    override fun onPause() {
+        ExternalKeyboardBridge.setActivityForegroundFocused(false)
+        super.onPause()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        ExternalKeyboardBridge.setActivityForegroundFocused(hasFocus)
         if (!hasFocus) inputBridge.setGamepadRumble(0, 0)
         if (hasFocus && pointerCaptureDesired) {
             applyPointerCaptureOnTarget()
@@ -408,6 +454,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (ExternalKeyboardBridge.wasRecentlyIntercepted(event)) {
+            return true
+        }
         if (inputBridge.handleGamepadKeyEvent(event)) {
             return true
         }
@@ -518,6 +567,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        ExternalKeyboardBridge.setSessionInterceptActive(false)
+        ExternalKeyboardBridge.setActivityForegroundFocused(false)
+        ExternalKeyboardBridge.attachInputBridge(null)
         chatAudioBridge.destroy()
         setLowLatencyWifiLock(false)
         lowLatencyWifiLock = null

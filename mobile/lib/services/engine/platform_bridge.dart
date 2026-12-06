@@ -69,6 +69,30 @@ class NativeGamepadEvent extends NativeInputEvent {
   final int rightThumbY;
 }
 
+class NativeAccessibilityKeyEvent extends NativeInputEvent {
+  const NativeAccessibilityKeyEvent({
+    required this.keyCode,
+    required this.scanCode,
+    required this.isDown,
+    required this.isRepeat,
+  });
+
+  final int keyCode;
+  final int scanCode;
+  final bool isDown;
+  final bool isRepeat;
+}
+
+class NativeAccessibilityReleaseAllEvent extends NativeInputEvent {
+  const NativeAccessibilityReleaseAllEvent();
+}
+
+class NativeAccessibilityStateEvent extends NativeInputEvent {
+  const NativeAccessibilityStateEvent(this.enabled);
+
+  final bool enabled;
+}
+
 class PlatformBridge {
   static const _methodChannel = MethodChannel('com.osmium.mobile/native');
   static const _eventChannel = EventChannel('com.osmium.mobile/input_events');
@@ -189,6 +213,17 @@ class PlatformBridge {
           rightThumbX: (raw['rightThumbX'] as num?)?.toInt() ?? 0,
           rightThumbY: (raw['rightThumbY'] as num?)?.toInt() ?? 0,
         );
+      case 'a11y_key':
+        return NativeAccessibilityKeyEvent(
+          keyCode: (raw['keyCode'] as num?)?.toInt() ?? 0,
+          scanCode: (raw['scanCode'] as num?)?.toInt() ?? 0,
+          isDown: raw['isDown'] == true,
+          isRepeat: raw['isRepeat'] == true,
+        );
+      case 'a11y_release_all':
+        return const NativeAccessibilityReleaseAllEvent();
+      case 'a11y_state':
+        return NativeAccessibilityStateEvent(raw['enabled'] == true);
       default:
         return null;
     }
@@ -406,5 +441,54 @@ class PlatformBridge {
           'path': path,
         }) ??
         false;
+  }
+
+  Future<bool> isAccessibilityKeyboardServiceEnabled() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'isAccessibilityKeyboardServiceEnabled',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setAccessibilityKeyInterceptActive(bool active) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'setAccessibilityKeyInterceptActive',
+            {'active': active},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openAccessibilitySettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'openAccessibilitySettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openAppDetailsSettings() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _methodChannel.invokeMethod<bool>(
+            'openAppDetailsSettings',
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
   }
 }

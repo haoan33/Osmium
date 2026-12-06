@@ -59,6 +59,7 @@ namespace osmium
         int GetHeight() const { return m_Height; }
         int GetRefreshRate() const { return m_RefreshRateHz; }
         RECT GetDesktopRect() const { return m_DesktopRect; }
+        const std::wstring& GetDeviceName() const { return m_DeviceName; }
         bool IsOutputHdr() const { return m_OutputIsHdr && !m_OnSecureDesktop.load(std::memory_order_relaxed); }
         float GetSdrWhiteScale() const { return m_SdrWhiteScale; }
 

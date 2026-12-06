@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -61,17 +62,25 @@ class ControlPanelSheet extends StatefulWidget {
 }
 
 class _ControlPanelSheetState extends State<ControlPanelSheet>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _slide;
   late final AnimationController _dragSpring;
   double _dragExtent = 0;
 
   /// A restart or shutdown waiting to be confirmed.
   _PendingPower? _confirm;
+  bool _showA11yGuide = false;
+  bool _a11yServiceEnabled = false;
+  bool _pendingEnableA11y = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _a11yServiceEnabled = widget.controller.accessibilityServiceEnabled;
+    if (Platform.isAndroid) {
+      unawaited(_refreshA11yStatus());
+    }
     _slide =
         AnimationController(
           vsync: this,
@@ -92,11 +101,59 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(_refreshA11yStatus(autoEnableIfPending: true));
+    }
+  }
+
+  Future<void> _refreshA11yStatus({bool autoEnableIfPending = false}) async {
+    final enabled = await widget.controller.refreshAccessibilityServiceStatus();
+    if (!mounted) return;
+    setState(() => _a11yServiceEnabled = enabled);
+    if (autoEnableIfPending && _pendingEnableA11y && enabled) {
+      _pendingEnableA11y = false;
+      if (_showA11yGuide) {
+        setState(() => _showA11yGuide = false);
+      }
+      if (!widget.settings.externalKeyboardShortcutForwarding) {
+        widget.onSettingsChanged(
+          widget.settings.copyWith(externalKeyboardShortcutForwarding: true),
+        );
+      }
+    }
+  }
+
+  Future<void> _onToggleA11yKeyboard(bool next) async {
+    if (!next) {
+      _pendingEnableA11y = false;
+      widget.onSettingsChanged(
+        widget.settings.copyWith(externalKeyboardShortcutForwarding: false),
+      );
+      return;
+    }
+    final enabled = await widget.controller.refreshAccessibilityServiceStatus();
+    if (!mounted) return;
+    setState(() => _a11yServiceEnabled = enabled);
+    if (enabled) {
+      widget.onSettingsChanged(
+        widget.settings.copyWith(externalKeyboardShortcutForwarding: true),
+      );
+    } else {
+      setState(() => _showA11yGuide = true);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant ControlPanelSheet oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.visible == oldWidget.visible) return;
     _confirm = null;
+    _showA11yGuide = false;
     if (widget.visible) {
+      if (Platform.isAndroid) {
+        unawaited(_refreshA11yStatus());
+      }
       // Reopening: drop any leftover drag offset and come back up.
       _dragSpring.stop();
       setState(() => _dragExtent = 0);
@@ -116,6 +173,7 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _slide.dispose();
     _dragSpring.dispose();
     super.dispose();
@@ -256,6 +314,38 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                     },
                   ),
                 },
+              ),
+              AnimatedSwitcher(
+                duration: OsmiumMotion.durationOr(context, OsmiumMotion.small),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: ScaleTransition(
+                    scale: Tween<double>(begin: 0.94, end: 1).animate(animation),
+                    child: child,
+                  ),
+                ),
+                child: _showA11yGuide
+                    ? _AccessibilityGuideConfirm(
+                        key: const ValueKey('a11y-guide'),
+                        onCancel: () => setState(() => _showA11yGuide = false),
+                        onOpenAppInfo: () {
+                          _pendingEnableA11y = true;
+                          unawaited(
+                            widget.controller.platformBridge
+                                .openAppDetailsSettings(),
+                          );
+                        },
+                        onOpenAccessibility: () {
+                          _pendingEnableA11y = true;
+                          unawaited(
+                            widget.controller.platformBridge
+                                .openAccessibilitySettings(),
+                          );
+                        },
+                      )
+                    : const SizedBox.shrink(),
               ),
             ],
           ),
@@ -531,6 +621,23 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           onChanged: (v) =>
               widget.onSettingsChanged(s.copyWith(autoShowIme: v)),
         ),
+        if (Platform.isAndroid)
+          _StatusToggleRow(
+            label: '外接键盘系统快捷键转发（无障碍）',
+            statusText: !_a11yServiceEnabled
+                ? '无障碍未开启 · 点击去设置'
+                : (s.externalKeyboardShortcutForwarding
+                      ? '无障碍已开启 · 拦截 Win / Alt+Tab / Esc 等'
+                      : '无障碍已开启 · 当前未启用'),
+            statusAccent: _a11yServiceEnabled &&
+                s.externalKeyboardShortcutForwarding,
+            value:
+                _a11yServiceEnabled && s.externalKeyboardShortcutForwarding,
+            onTapLabel: !_a11yServiceEnabled
+                ? () => setState(() => _showA11yGuide = true)
+                : null,
+            onChanged: (v) => unawaited(_onToggleA11yKeyboard(v)),
+          ),
         _ToggleRow(
           label: '外接鼠标捕获',
           value: ctrl.pointerCaptureActive,
@@ -624,17 +731,42 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
           child: _Segmented(
             mono: true,
             labels: [for (final r in resolutions) r.$3],
-            selected: resolutions.indexWhere(
-              (r) => s.desiredWidth == r.$1 && s.desiredHeight == r.$2,
-            ),
+            selected: (Platform.isAndroid && s.matchClientResolution)
+                ? -1
+                : resolutions.indexWhere(
+                    (r) => s.desiredWidth == r.$1 && s.desiredHeight == r.$2,
+                  ),
             onSelect: (i) => applyVideo(
               s.copyWith(
                 desiredWidth: resolutions[i].$1,
                 desiredHeight: resolutions[i].$2,
+                matchClientResolution: false,
               ),
             ),
           ),
         ),
+        if (Platform.isAndroid && !ctrl.isExtendedDisplay) ...[
+          _ToggleRow(
+            label: '跟随本机分辨率',
+            value: s.matchClientResolution,
+            onChanged: (v) =>
+                applyVideo(s.copyWith(matchClientResolution: v)),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              s.matchClientResolution
+                  ? '被控电脑将自动匹配当前显示区域分辨率（优先原生支持，不支持时自动启用虚拟屏）'
+                  : '选固定档位时保持原有串流上限；开启“跟随本机分辨率”可让被控电脑匹配本机显示区域',
+              style: TextStyle(
+                fontFamily: OsmiumTheme.fontFamily,
+                fontSize: 11,
+                height: 1.35,
+                color: Colors.white.withValues(alpha: 0.48),
+              ),
+            ),
+          ),
+        ],
         _LabeledRow(
           label: '帧率',
           child: _Segmented(
@@ -1506,6 +1638,166 @@ class _ToggleRow extends StatelessWidget {
           ),
           MiuixSwitch(value: value, onChanged: onChanged),
         ],
+      ),
+    );
+  }
+}
+
+class _StatusToggleRow extends StatelessWidget {
+  const _StatusToggleRow({
+    required this.label,
+    required this.statusText,
+    required this.statusAccent,
+    required this.value,
+    required this.onChanged,
+    this.onTapLabel,
+  });
+
+  final String label;
+  final String statusText;
+  final bool statusAccent;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+  final VoidCallback? onTapLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTapLabel,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 13.5,
+                      color: Colors.white.withValues(alpha: 0.92),
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    statusText,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: OsmiumTheme.fontFamily,
+                      fontSize: 11,
+                      height: 1.3,
+                      color: statusAccent
+                          ? OsmiumColors.accentOnGlass
+                          : Colors.white.withValues(alpha: 0.52),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          MiuixSwitch(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _AccessibilityGuideConfirm extends StatelessWidget {
+  const _AccessibilityGuideConfirm({
+    super.key,
+    required this.onCancel,
+    required this.onOpenAppInfo,
+    required this.onOpenAccessibility,
+  });
+
+  final VoidCallback onCancel;
+  final VoidCallback onOpenAppInfo;
+  final VoidCallback onOpenAccessibility;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onCancel,
+      child: ColoredBox(
+        color: Colors.black.withValues(alpha: 0.42),
+        child: Center(
+          child: GestureDetector(
+            onTap: () {},
+            child: SizedBox(
+              width: 318,
+              child: _PanelShell(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Icon(
+                        Icons.keyboard_command_key_rounded,
+                        size: 28,
+                        color: OsmiumColors.accentOnGlass,
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        '开启外接键盘系统快捷键转发',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        '1. 点击下方「前往无障碍设置」，找到并开启「Osmium 外接键盘快捷键转发」。\n'
+                        '2. 仅在远控串流前台拦截 Win、Alt+Tab、Ctrl+Space、Esc、F1~F12 等实体键盘按键，离开远控画面立即放行。\n'
+                        '3. Android 13 及以上若安装非商店安装包导致无障碍开关呈灰色，请先点击「打开应用信息」→ 右上角更多菜单（⋮）→「允许受限设置」，再返回开启。',
+                        style: TextStyle(
+                          fontFamily: OsmiumTheme.fontFamily,
+                          fontSize: 12,
+                          height: 1.45,
+                          color: Colors.white.withValues(alpha: 0.78),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      _ConfirmButton(
+                        label: '前往无障碍设置',
+                        onTap: onOpenAccessibility,
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _ConfirmButton(
+                              label: '打开应用信息',
+                              onTap: onOpenAppInfo,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _ConfirmButton(
+                              label: '取消',
+                              onTap: onCancel,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

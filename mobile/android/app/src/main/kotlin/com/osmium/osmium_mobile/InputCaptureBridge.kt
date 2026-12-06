@@ -2,6 +2,8 @@ package com.osmium.osmium_mobile
 
 import android.os.Build
 import android.os.CombinedVibration
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.InputDevice
@@ -12,6 +14,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class InputCaptureBridge : EventChannel.StreamHandler {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
     private var eventSink: EventChannel.EventSink? = null
     private var pendingSurfaceHandleId: Long? = null
     private var lastMouseButtons: Int = 0
@@ -36,6 +40,48 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     override fun onCancel(arguments: Any?) {
         setGamepadRumble(0, 0)
         eventSink = null
+    }
+
+    private fun postEvent(payload: Map<String, Any>) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            eventSink?.success(payload)
+        } else {
+            mainHandler.post { eventSink?.success(payload) }
+        }
+    }
+
+    fun emitAccessibilityKey(
+        keyCode: Int,
+        scanCode: Int,
+        isDown: Boolean,
+        isRepeat: Boolean
+    ): Boolean {
+        if (eventSink == null) return false
+        postEvent(
+            mapOf(
+                "kind" to "a11y_key",
+                "keyCode" to keyCode,
+                "scanCode" to scanCode,
+                "isDown" to isDown,
+                "isRepeat" to isRepeat
+            )
+        )
+        return true
+    }
+
+    fun emitAccessibilityReleaseAll() {
+        if (eventSink == null) return
+        postEvent(mapOf("kind" to "a11y_release_all"))
+    }
+
+    fun emitAccessibilityServiceState(enabled: Boolean) {
+        if (eventSink == null) return
+        postEvent(
+            mapOf(
+                "kind" to "a11y_state",
+                "enabled" to enabled
+            )
+        )
     }
 
     fun emitSurfaceChanged(surfaceHandleId: Long) {

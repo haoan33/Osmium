@@ -722,6 +722,11 @@ class OsmiumEngine {
     _bindings?.sendKey(session, vk, scan, isDown ? 1 : 0, isExtended ? 1 : 0);
   }
 
+  void releaseHeldInput(Pointer<Void>? session, {bool includeKeys = true}) {
+    if (session == null || session == nullptr) return;
+    _bindings?.releaseHeldInput(session, includeKeys ? 1 : 0);
+  }
+
   void sendUnicodeText(Pointer<Void>? session, String text) {
     if (session == null || session == nullptr || text.isEmpty) return;
     final bytes = utf8.encode(text);
@@ -779,9 +784,10 @@ class OsmiumEngine {
     required int bitrateKbps,
     required bool hdr,
     required bool yuv444,
+    bool matchClientResolution = false,
   }) {
     if (session == null || session == nullptr) return;
-    _bindings?.updateVideoParams(
+    _bindings?.updateVideoParamsEx(
       session,
       width,
       height,
@@ -789,6 +795,7 @@ class OsmiumEngine {
       bitrateKbps,
       hdr ? 1 : 0,
       yuv444 ? 1 : 0,
+      matchClientResolution ? 1 : 0,
     );
   }
 

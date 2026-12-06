@@ -284,6 +284,61 @@ class RemoteSessionController extends ChangeNotifier {
     return (width: 1920, height: 1080, refreshRate: 60);
   }
 
+  static ({int width, int height}) normalizeClientViewportResolution(
+    double rawWidthPx,
+    double rawHeightPx,
+  ) {
+    if (!rawWidthPx.isFinite ||
+        !rawHeightPx.isFinite ||
+        rawWidthPx < 100 ||
+        rawHeightPx < 100) {
+      return (width: 1920, height: 1080);
+    }
+    var w = rawWidthPx;
+    var h = rawHeightPx;
+    const maxDim = 3840.0;
+    const maxPixels = 3840.0 * 2160.0;
+    final longest = max(w, h);
+    if (longest > maxDim) {
+      final s = maxDim / longest;
+      w *= s;
+      h *= s;
+    }
+    final pixels = w * h;
+    if (pixels > maxPixels) {
+      final s = sqrt(maxPixels / pixels);
+      w *= s;
+      h *= s;
+    }
+    final outW = (w.round().clamp(480, 3840)) & ~1;
+    final outH = (h.round().clamp(480, 3840)) & ~1;
+    return (width: max(480, outW), height: max(480, outH));
+  }
+
+  static ({int width, int height}) resolveFallbackClientViewportResolution() {
+    try {
+      final views = PlatformDispatcher.instance.views;
+      if (views.isNotEmpty) {
+        final phys = views.first.physicalSize;
+        if (phys.width > 0 && phys.height > 0) {
+          return normalizeClientViewportResolution(phys.width, phys.height);
+        }
+      }
+    } catch (_) {}
+    return (width: 1920, height: 1080);
+  }
+
+  ({int width, int height})? _clientViewportPx;
+  ({int width, int height})? _lastSentClientMatchPx;
+  Timer? _clientViewportDebounce;
+
+  bool _accessibilityServiceEnabled = false;
+  bool get accessibilityServiceEnabled => _accessibilityServiceEnabled;
+  bool _a11yInterceptActive = false;
+  final Set<int> _a11yHeldVks = <int>{};
+  final Map<int, ({bool isDown, int atMs})> _recentA11yKeys =
+      <int, ({bool isDown, int atMs})>{};
+
   String _sessionId = '';
   String _hostName = '';
   String get hostName =>
@@ -644,13 +699,24 @@ class RemoteSessionController extends ChangeNotifier {
                   : nativeExtSpec!.refreshRate)
               .clamp(30, 144)
           : 0;
+      final clientMatchRes =
+          !req.extendedDisplay &&
+              Platform.isAndroid &&
+              _settings.matchClientResolution
+          ? (_clientViewportPx ?? resolveFallbackClientViewportResolution())
+          : null;
       final effectiveSettings = req.extendedDisplay
           ? _settings.copyWith(
               desiredWidth: extWidth,
               desiredHeight: extHeight,
               desiredFps: extRefreshHz,
             )
-          : _settings;
+          : (clientMatchRes != null
+                ? _settings.copyWith(
+                    desiredWidth: clientMatchRes.width,
+                    desiredHeight: clientMatchRes.height,
+                  )
+                : _settings);
 
       preTransportFuture = _engineOpRunner<(int, String)?>(
         _createTransportOp(engineFactory, preStunHost, preStunPort),
@@ -1789,6 +1855,13 @@ class RemoteSessionController extends ChangeNotifier {
     _nativeInputSub?.cancel();
     _nativeInputSub = platformBridge.events.listen(_handleNativeInput);
 
+    if (Platform.isAndroid) {
+      unawaited(refreshAccessibilityServiceStatus());
+      if (_settings.matchClientResolution && !isExtendedDisplay) {
+        _sendVideoParams(onRelay: _isVideoOnRelay);
+      }
+    }
+
     unawaited(_relayBitrateSub?.cancel());
     _relayBitrateSub = signaling.relayBitrateStream.listen((id) {
       if (_sessionId.toUpperCase() == id && _isVideoOnRelay) {
@@ -1855,6 +1928,8 @@ class RemoteSessionController extends ChangeNotifier {
                   _emitToast('被控端虚拟音频设备挂载失败，请重试');
                 } else if (next.lastAction == 'AUDIO_DRIVER_UNAVAILABLE') {
                   _emitToast('被控端虚拟音频驱动未就绪，无法启用');
+                } else if (next.lastAction == 'CLIENT_RES_VDD_UNAVAILABLE') {
+                  _emitToast('被控端不支持该分辨率且虚拟屏驱动未就绪，已保持原分辨率');
                 }
               }
               _restoreProfile();
@@ -2041,6 +2116,34 @@ class RemoteSessionController extends ChangeNotifier {
             rightThumbX: event.rightThumbX,
             rightThumbY: event.rightThumbY,
           );
+        }
+        break;
+      case NativeAccessibilityKeyEvent(
+        :final keyCode,
+        :final scanCode,
+        :final isDown,
+      ):
+        if (!_viewOnly) {
+          final spec = WinKeys.fromAndroidKey(keyCode, scanCode);
+          if (spec != null) {
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            _recentA11yKeys[spec.vk] = (isDown: isDown, atMs: nowMs);
+            if (isDown) {
+              _a11yHeldVks.add(spec.vk);
+            } else {
+              _a11yHeldVks.remove(spec.vk);
+            }
+            sendKey(spec, isDown);
+          }
+        }
+        break;
+      case NativeAccessibilityReleaseAllEvent():
+        releaseHeldKeys();
+        break;
+      case NativeAccessibilityStateEvent(:final enabled):
+        if (_accessibilityServiceEnabled != enabled) {
+          _accessibilityServiceEnabled = enabled;
+          notifyListeners();
         }
         break;
     }
@@ -2245,9 +2348,97 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendUnicodeText(_sessionHandle, text);
   }
 
+  void updateClientViewportPixels(double widthPx, double heightPx) {
+    if (!Platform.isAndroid || widthPx < 100 || heightPx < 100) return;
+    final norm = normalizeClientViewportResolution(widthPx, heightPx);
+    _clientViewportPx = norm;
+    if (!_settings.matchClientResolution ||
+        isExtendedDisplay ||
+        _sessionHandle == null) {
+      return;
+    }
+    final last = _lastSentClientMatchPx;
+    if (last != null &&
+        (norm.width - last.width).abs() < 8 &&
+        (norm.height - last.height).abs() < 8) {
+      return;
+    }
+    _clientViewportDebounce?.cancel();
+    _clientViewportDebounce = Timer(const Duration(milliseconds: 450), () {
+      if (_disposed ||
+          _sessionHandle == null ||
+          !_settings.matchClientResolution ||
+          isExtendedDisplay) {
+        return;
+      }
+      final cur = _clientViewportPx;
+      final sent = _lastSentClientMatchPx;
+      if (cur != null &&
+          sent != null &&
+          (cur.width - sent.width).abs() < 8 &&
+          (cur.height - sent.height).abs() < 8) {
+        return;
+      }
+      _sendVideoParams(onRelay: _isVideoOnRelay);
+    });
+  }
+
+  Future<bool> refreshAccessibilityServiceStatus() async {
+    if (!Platform.isAndroid) return false;
+    final enabled = await platformBridge.isAccessibilityKeyboardServiceEnabled();
+    if (!_disposed && _accessibilityServiceEnabled != enabled) {
+      _accessibilityServiceEnabled = enabled;
+      notifyListeners();
+    }
+    return enabled;
+  }
+
+  void setAccessibilityKeyInterceptActive(bool active) {
+    if (!Platform.isAndroid) return;
+    if (_a11yInterceptActive == active) return;
+    _a11yInterceptActive = active;
+    unawaited(platformBridge.setAccessibilityKeyInterceptActive(active));
+    if (!active) {
+      releaseHeldKeys();
+    }
+  }
+
+  void releaseHeldKeys() {
+    _a11yHeldVks.clear();
+    _recentA11yKeys.clear();
+    if (_sessionHandle != null) {
+      engine.releaseHeldInput(_sessionHandle, includeKeys: true);
+    }
+  }
+
+  /// Prevents Flutter's HardwareKeyboard handler from double-sending a key that
+  /// was already intercepted and forwarded by the Android accessibility service.
+  bool shouldSuppressHardwareKey(WinKeySpec spec, {required bool isDown}) {
+    if (!Platform.isAndroid) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final recent = _recentA11yKeys[spec.vk];
+    if (recent != null &&
+        recent.isDown == isDown &&
+        nowMs - recent.atMs <= 120) {
+      return true;
+    }
+    if (_a11yInterceptActive && isDown && _a11yHeldVks.contains(spec.vk)) {
+      return true;
+    }
+    return false;
+  }
+
   void applySettings(OsmiumSettings next, {bool updateVideo = false}) {
+    final matchChanged =
+        next.matchClientResolution != _settings.matchClientResolution;
     _settings = next;
     chatService.setLocalEnabled(next.enableRemoteChat);
+    if (matchChanged) {
+      _clientViewportDebounce?.cancel();
+      if (!next.matchClientResolution) {
+        _lastSentClientMatchPx = null;
+      }
+    }
     if (updateVideo) _sendVideoParams(onRelay: _isVideoOnRelay);
     notifyListeners();
   }
@@ -2256,19 +2447,52 @@ class RemoteSessionController extends ChangeNotifier {
     final session = _sessionHandle;
     if (session == null) return;
     final settings = _settings;
+    final matchClient =
+        Platform.isAndroid &&
+        !isExtendedDisplay &&
+        settings.matchClientResolution;
+
+    int targetWidth;
+    int targetHeight;
+    if (keepSizeAndFps) {
+      targetWidth = -1;
+      targetHeight = -1;
+    } else if (matchClient) {
+      final resolved =
+          _clientViewportPx ?? resolveFallbackClientViewportResolution();
+      targetWidth = resolved.width;
+      targetHeight = resolved.height;
+      _lastSentClientMatchPx = resolved;
+    } else {
+      targetWidth = settings.desiredWidth;
+      targetHeight = settings.desiredHeight;
+      _lastSentClientMatchPx = null;
+    }
+
+    final baseBitrateKbps =
+        (settings.autoBitrate && matchClient && targetWidth > 0 && targetHeight > 0)
+            ? OsmiumSettings.recommendedBitrateKbps(
+                targetWidth,
+                targetHeight,
+                settings.desiredFps,
+                yuv444: settings.enableYuv444,
+              ).clamp(1000, settings.maxBitrateKbps)
+            : settings.streamBitrateKbps;
+
     engine.updateVideoParams(
       session,
-      width: keepSizeAndFps ? -1 : settings.desiredWidth,
-      height: keepSizeAndFps ? -1 : settings.desiredHeight,
+      width: targetWidth,
+      height: targetHeight,
       fps: keepSizeAndFps ? 0 : settings.desiredFps,
       bitrateKbps: onRelay
-          ? settings.streamBitrateKbps.clamp(
+          ? baseBitrateKbps.clamp(
               1,
               signaling.relayBitrateLimitKbps(_sessionId),
             )
-          : settings.streamBitrateKbps,
+          : baseBitrateKbps,
       hdr: settings.enableHdr,
       yuv444: settings.enableYuv444,
+      matchClientResolution: matchClient && !keepSizeAndFps,
     );
   }
 
@@ -2525,6 +2749,16 @@ class RemoteSessionController extends ChangeNotifier {
         targetDeviceId: _request!.targetDeviceId,
         reason: '用户主动断开',
       );
+    }
+
+    _clientViewportDebounce?.cancel();
+    _clientViewportDebounce = null;
+    _lastSentClientMatchPx = null;
+    _a11yHeldVks.clear();
+    _recentA11yKeys.clear();
+    if (_a11yInterceptActive) {
+      _a11yInterceptActive = false;
+      await platformBridge.setAccessibilityKeyInterceptActive(false);
     }
 
     if (_pointerCaptureActive) {

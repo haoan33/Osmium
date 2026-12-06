@@ -397,6 +397,16 @@ class NativeBindings {
           void Function(Pointer<Void>, int, int, int, int)
         >('OsmiumMobile_SendKey');
 
+    try {
+      releaseHeldInput = _lib
+          .lookupFunction<
+            Void Function(Pointer<Void>, Int32),
+            void Function(Pointer<Void>, int)
+          >('OsmiumMobile_ReleaseHeldInput');
+    } catch (_) {
+      releaseHeldInput = (_, _) {};
+    }
+
     sendUnicodeText = _lib
         .lookupFunction<
           Void Function(Pointer<Void>, Pointer<Utf8>, Int32),
@@ -434,6 +444,26 @@ class NativeBindings {
           ),
           void Function(Pointer<Void>, int, int, int, int, int, int)
         >('OsmiumMobile_UpdateVideoParams');
+
+    try {
+      updateVideoParamsEx = _lib
+          .lookupFunction<
+            Void Function(
+              Pointer<Void>,
+              Int32,
+              Int32,
+              Int32,
+              Int32,
+              Int32,
+              Int32,
+              Int32,
+            ),
+            void Function(Pointer<Void>, int, int, int, int, int, int, int)
+          >('OsmiumMobile_UpdateVideoParamsEx');
+    } catch (_) {
+      updateVideoParamsEx = (s, w, h, fps, br, hdr, yuv444, _) =>
+          updateVideoParams(s, w, h, fps, br, hdr, yuv444);
+    }
 
     setMouseMode = _lib
         .lookupFunction<
@@ -613,6 +643,7 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int, int) sendMouseButton;
   late final void Function(Pointer<Void>, int, int) sendMouseWheel;
   late final void Function(Pointer<Void>, int, int, int, int) sendKey;
+  late final void Function(Pointer<Void>, int) releaseHeldInput;
   late final void Function(Pointer<Void>, Pointer<Utf8>, int) sendUnicodeText;
   late final void Function(
     Pointer<Void>,
@@ -623,6 +654,8 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int) switchDisplay;
   late final void Function(Pointer<Void>, int, int, int, int, int, int)
   updateVideoParams;
+  late final void Function(Pointer<Void>, int, int, int, int, int, int, int)
+  updateVideoParamsEx;
   late final void Function(Pointer<Void>, int, int) setMouseMode;
   late final void Function(Pointer<Void>, int) setAudioMute;
   late final void Function(Pointer<Void>, int, int) setVirtualAudio;

@@ -34,7 +34,7 @@ class MeTab extends ConsumerStatefulWidget {
   ConsumerState<MeTab> createState() => _MeTabState();
 }
 
-class _MeTabState extends ConsumerState<MeTab> {
+class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   final TextEditingController _nameCtrl = TextEditingController();
   final TextEditingController _serverUrlCtrl = TextEditingController();
   final TextEditingController _nicknameCtrl = TextEditingController();
@@ -131,6 +131,69 @@ class _MeTabState extends ConsumerState<MeTab> {
   String? _updateCheckResult;
   Timer? _copiedTimer;
   ValueNotifier<bool>? _dockHidden;
+  bool _a11yServiceEnabled = false;
+  bool _a11yGuideVisible = false;
+  bool _pendingEnableA11y = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      unawaited(_refreshA11yStatus());
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && Platform.isAndroid) {
+      unawaited(_refreshA11yStatus(autoEnableIfPending: true));
+    }
+  }
+
+  Future<void> _refreshA11yStatus({bool autoEnableIfPending = false}) async {
+    final enabled = await ref
+        .read(platformBridgeProvider)
+        .isAccessibilityKeyboardServiceEnabled();
+    if (!mounted) return;
+    setState(() => _a11yServiceEnabled = enabled);
+    if (autoEnableIfPending && _pendingEnableA11y && enabled) {
+      _pendingEnableA11y = false;
+      if (_a11yGuideVisible) {
+        setState(() => _a11yGuideVisible = false);
+        _syncDock();
+      }
+      final cur = ref.read(appControllerProvider).settings;
+      if (!cur.externalKeyboardShortcutForwarding) {
+        _update(cur.copyWith(externalKeyboardShortcutForwarding: true));
+      }
+    }
+  }
+
+  Future<void> _onToggleA11yKeyboard(OsmiumSettings s, bool next) async {
+    if (!next) {
+      _pendingEnableA11y = false;
+      _update(s.copyWith(externalKeyboardShortcutForwarding: false));
+      return;
+    }
+    final enabled = await ref
+        .read(platformBridgeProvider)
+        .isAccessibilityKeyboardServiceEnabled();
+    if (!mounted) return;
+    setState(() => _a11yServiceEnabled = enabled);
+    if (enabled) {
+      _update(s.copyWith(externalKeyboardShortcutForwarding: true));
+    } else {
+      setState(() => _a11yGuideVisible = true);
+      _syncDock();
+    }
+  }
+
+  void _dismissA11yGuide() {
+    if (!_a11yGuideVisible) return;
+    setState(() => _a11yGuideVisible = false);
+    _syncDock();
+  }
 
   @override
   void didChangeDependencies() {
@@ -172,6 +235,7 @@ class _MeTabState extends ConsumerState<MeTab> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _dockHidden?.value = false;
     _stopOAuthBindPolling(cancelRemote: true);
     _accountSuccessTimer?.cancel();
@@ -214,7 +278,8 @@ class _MeTabState extends ConsumerState<MeTab> {
         _createdKeyVisible ||
         _recEmailVisible ||
         _oauthBindDialogVisible ||
-        _oauthUnbindVisible;
+        _oauthUnbindVisible ||
+        _a11yGuideVisible;
   }
 
   Future<void> _openLogin() async {
@@ -1437,6 +1502,9 @@ class _MeTabState extends ConsumerState<MeTab> {
   }
 
   int _resolutionIndex(OsmiumSettings s) {
+    if (Platform.isAndroid && s.matchClientResolution) {
+      return _resolutions.length;
+    }
     final idx = _resolutions.indexWhere(
       (r) => r.$2 == s.desiredWidth && r.$3 == s.desiredHeight,
     );
@@ -1648,6 +1716,25 @@ class _MeTabState extends ConsumerState<MeTab> {
                                   onChanged: (v) =>
                                       _update(s.copyWith(autoShowIme: v)),
                                 ),
+                                if (Platform.isAndroid) ...[
+                                  const OsmiumCardDivider(),
+                                  MiuixSwitchPreference(
+                                    title: '外接键盘系统快捷键转发（无障碍）',
+                                    summary: !_a11yServiceEnabled
+                                        ? '无障碍权限未开启，点击开启并查看设置引导'
+                                        : (s.externalKeyboardShortcutForwarding
+                                              ? '无障碍服务已开启，远控前台自动拦截 Win / Alt+Tab / Ctrl+Space / Esc 等快捷键'
+                                              : '无障碍服务已开启（当前未启用转发）'),
+                                    startAction: const OsmiumPrefIcon(
+                                      Icons.keyboard_command_key_rounded,
+                                    ),
+                                    value:
+                                        _a11yServiceEnabled &&
+                                        s.externalKeyboardShortcutForwarding,
+                                    onChanged: (v) =>
+                                        unawaited(_onToggleA11yKeyboard(s, v)),
+                                  ),
+                                ],
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
                                   title: '触觉反馈',
@@ -1666,18 +1753,34 @@ class _MeTabState extends ConsumerState<MeTab> {
                             child: Column(
                               children: [
                                 MiuixOverlayDropdownPreference(
-                                  title: '串流分辨率上限',
+                                  title: '串流分辨率',
+                                  summary: Platform.isAndroid
+                                      ? (s.matchClientResolution
+                                            ? '被控电脑将匹配当前手机/平板显示区域的分辨率（优先原生切换，不支持时启用虚拟屏）'
+                                            : '固定档位保持原有串流上限；选“跟随本机分辨率”可让被控电脑匹配本机显示区域')
+                                      : null,
                                   startAction: const OsmiumPrefIcon(
                                     Icons.aspect_ratio_rounded,
                                   ),
-                                  items: _resolutions.map((r) => r.$1).toList(),
+                                  items: [
+                                    ..._resolutions.map((r) => r.$1),
+                                    if (Platform.isAndroid) '跟随本机分辨率',
+                                  ],
                                   selectedIndex: _resolutionIndex(s),
                                   onSelectedIndexChange: (i) {
+                                    if (Platform.isAndroid &&
+                                        i == _resolutions.length) {
+                                      _update(
+                                        s.copyWith(matchClientResolution: true),
+                                      );
+                                      return;
+                                    }
                                     final res = _resolutions[i];
                                     _update(
                                       s.copyWith(
                                         desiredWidth: res.$2,
                                         desiredHeight: res.$3,
+                                        matchClientResolution: false,
                                       ),
                                     );
                                   },
@@ -2013,9 +2116,70 @@ class _MeTabState extends ConsumerState<MeTab> {
             _buildLogoutDialog(context),
             _buildOAuthBindDialog(context),
             _buildOAuthUnbindDialog(context),
+            if (Platform.isAndroid) _buildAccessibilityGuideDialog(context),
           ],
         );
       },
+    );
+  }
+
+  Widget _buildAccessibilityGuideDialog(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+
+    return MiuixOverlayDialog(
+      show: _a11yGuideVisible,
+      title: '开启外接键盘系统快捷键转发',
+      onDismissRequest: _dismissA11yGuide,
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MiuixText(
+              '1. 点击下方「前往无障碍设置」，在已下载/已安装的服务中找到「Osmium 外接键盘快捷键转发」并开启。\n'
+              '2. 仅在远控画面处于前台且未打开面板/输入框时生效，拦截 Win、Alt+Tab、Ctrl+Space、Esc、F1~F12 等外接实体键盘按键并转发至被控电脑；离开远控界面立即放行。\n'
+              '3. Android 13 及以上安装非应用商店安装包时，若无障碍开关显示为灰色，请先点击「打开应用信息」→ 点击右上角菜单（⋮）→ 选择「允许受限设置」，然后再返回开启无障碍服务。',
+              style: theme.textStyles.body2,
+              color: colors.onSurfaceVariantSummary,
+            ),
+            const SizedBox(height: 16),
+            MiuixTextButton(
+              '前往无障碍设置',
+              onPressed: () {
+                _pendingEnableA11y = true;
+                unawaited(
+                  ref.read(platformBridgeProvider).openAccessibilitySettings(),
+                );
+              },
+              colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: MiuixTextButton(
+                    '打开应用信息',
+                    onPressed: () {
+                      _pendingEnableA11y = true;
+                      unawaited(
+                        ref.read(platformBridgeProvider).openAppDetailsSettings(),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: MiuixTextButton(
+                    '取消',
+                    onPressed: _dismissA11yGuide,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 
