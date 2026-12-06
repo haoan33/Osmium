@@ -1596,6 +1596,32 @@ extern "C"
         ctx->SendMustExecuteAction(osmium::proto::AppPacketType::ControlSwitchDisplay, &pkt, sizeof(pkt));
     }
 
+    void OsmiumMobile_UpdateVideoParamsEx(
+        void* session,
+        int32_t w,
+        int32_t h,
+        int32_t fps,
+        int32_t bitrateKbps,
+        int32_t hdr,
+        int32_t yuv444,
+        int32_t matchClientResolution)
+    {
+        if (!session) return;
+        auto* ctx = static_cast<MobileSessionContext*>(session);
+        osmium::proto::ControlVideoParamsPayload pkt{};
+        if (matchClientResolution != 0 && w > 0 && h > 0)
+        {
+            pkt.hdr.flags |= osmium::proto::kVideoParamsFlagMatchClientResolution;
+        }
+        pkt.targetWidth = w;
+        pkt.targetHeight = h;
+        pkt.fps = fps;
+        pkt.bitrateKbps = bitrateKbps;
+        pkt.enableHdr = hdr;
+        pkt.enableYuv444 = yuv444;
+        ctx->SendMustExecuteAction(osmium::proto::AppPacketType::ControlVideoParams, &pkt, sizeof(pkt));
+    }
+
     void OsmiumMobile_UpdateVideoParams(
         void* session,
         int32_t w,
@@ -1605,16 +1631,7 @@ extern "C"
         int32_t hdr,
         int32_t yuv444)
     {
-        if (!session) return;
-        auto* ctx = static_cast<MobileSessionContext*>(session);
-        osmium::proto::ControlVideoParamsPayload pkt{};
-        pkt.targetWidth = w;
-        pkt.targetHeight = h;
-        pkt.fps = fps;
-        pkt.bitrateKbps = bitrateKbps;
-        pkt.enableHdr = hdr;
-        pkt.enableYuv444 = yuv444;
-        ctx->SendMustExecuteAction(osmium::proto::AppPacketType::ControlVideoParams, &pkt, sizeof(pkt));
+        OsmiumMobile_UpdateVideoParamsEx(session, w, h, fps, bitrateKbps, hdr, yuv444, 0);
     }
 
     void OsmiumMobile_SetMouseMode(void* session, int32_t mouseMode, int32_t hideHostCursor)

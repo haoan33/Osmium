@@ -402,6 +402,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
               touchEnabled: _touchEnabled,
               touchGameMode: _touchGameMode,
               touchEditing: _touchEditing,
+              touchEditorOpen: _touchEditorOpen || _editingButtonId != null,
               onTouchButtonsChanged: _updateTouchButtons,
               onTouchEditingChanged: (v) => setState(() => _touchEditing = v),
               onOpenTouchEditor: _openTouchEditor,

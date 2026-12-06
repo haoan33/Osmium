@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -48,6 +49,7 @@ class SessionView extends StatefulWidget {
     required this.touchEnabled,
     required this.touchGameMode,
     required this.touchEditing,
+    this.touchEditorOpen = false,
     required this.onTouchButtonsChanged,
     required this.onTouchEditingChanged,
     required this.onOpenTouchEditor,
@@ -84,6 +86,7 @@ class SessionView extends StatefulWidget {
 
   /// True while the buttons can be dragged around.
   final bool touchEditing;
+  final bool touchEditorOpen;
   final ValueChanged<List<TouchButtonSpec>> onTouchButtonsChanged;
   final ValueChanged<bool> onTouchEditingChanged;
   final VoidCallback onOpenTouchEditor;
@@ -102,13 +105,14 @@ class SessionView extends StatefulWidget {
 }
 
 class _SessionViewState extends State<SessionView>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   static bool _savedRailFolded = false;
 
   late final AnimationController _videoReveal;
   final ValueNotifier<double> _keyboardBar = ValueNotifier(0);
   final GlobalKey _precisionDockBoundsKey = GlobalKey();
   bool _railFolded = _savedRailFolded;
+  bool _appResumed = true;
 
   // The last host focus the IME came up for, and whether the IME is up only
   // because of it (so focus leaving may take it down again).
@@ -122,6 +126,7 @@ class _SessionViewState extends State<SessionView>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _videoReveal = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 180),
@@ -132,12 +137,42 @@ class _SessionViewState extends State<SessionView>
     widget.signals.textFocus.addListener(_onTextFocus);
     HardwareKeyboard.instance.addHandler(_onHardwareKey);
     _onFirstFrame();
+    _syncAccessibilityIntercept();
+  }
+
+  void _syncAccessibilityIntercept() {
+    if (!Platform.isAndroid) return;
+    final active =
+        mounted &&
+        _appResumed &&
+        widget.settings.externalKeyboardShortcutForwarding &&
+        !widget.panelOpen &&
+        !widget.chatOpen &&
+        !widget.touchEditorOpen &&
+        widget.keyboardMode == KeyboardOverlayMode.none &&
+        widget.signals.phase.value == SessionPhase.streaming;
+    widget.controller.setAccessibilityKeyInterceptActive(active);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nextResumed = state == AppLifecycleState.resumed;
+    if (_appResumed == nextResumed) return;
+    _appResumed = nextResumed;
+    if (!nextResumed) {
+      _releaseHeldPhysicalKeys();
+    } else if (Platform.isAndroid) {
+      unawaited(widget.controller.refreshAccessibilityServiceStatus());
+    }
+    _syncAccessibilityIntercept();
   }
 
   bool _onHardwareKey(KeyEvent event) {
     if (!mounted ||
+        !_appResumed ||
         widget.panelOpen ||
         widget.chatOpen ||
+        widget.touchEditorOpen ||
         widget.keyboardMode == KeyboardOverlayMode.systemIme ||
         widget.signals.phase.value != SessionPhase.streaming) {
       return false;
@@ -145,11 +180,18 @@ class _SessionViewState extends State<SessionView>
     final spec = WinKeys.fromPhysicalKey(event.physicalKey);
     if (spec == null) return false;
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
+      if (widget.controller.shouldSuppressHardwareKey(spec, isDown: true)) {
+        return true;
+      }
       _heldPhysicalKeys[event.physicalKey] = spec;
       widget.controller.sendKey(spec, true);
       return true;
     }
     if (event is KeyUpEvent) {
+      if (widget.controller.shouldSuppressHardwareKey(spec, isDown: false)) {
+        _heldPhysicalKeys.remove(event.physicalKey);
+        return true;
+      }
       _heldPhysicalKeys.remove(event.physicalKey);
       widget.controller.sendKey(spec, false);
       return true;
@@ -169,6 +211,8 @@ class _SessionViewState extends State<SessionView>
   void didUpdateWidget(covariant SessionView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if ((widget.panelOpen && !oldWidget.panelOpen) ||
+        (widget.chatOpen && !oldWidget.chatOpen) ||
+        (widget.touchEditorOpen && !oldWidget.touchEditorOpen) ||
         (widget.keyboardMode == KeyboardOverlayMode.systemIme &&
             oldWidget.keyboardMode != KeyboardOverlayMode.systemIme)) {
       _releaseHeldPhysicalKeys();
@@ -192,10 +236,13 @@ class _SessionViewState extends State<SessionView>
       _railFolded = false;
       _savedRailFolded = false;
     }
+    _syncAccessibilityIntercept();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.controller.setAccessibilityKeyInterceptActive(false);
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _releaseHeldPhysicalKeys();
     widget.signals.phase.removeListener(_onPhaseChanged);
@@ -211,6 +258,7 @@ class _SessionViewState extends State<SessionView>
     if (widget.signals.phase.value != SessionPhase.streaming) {
       _releaseHeldPhysicalKeys();
     }
+    _syncAccessibilityIntercept();
     if (mounted) setState(() {});
   }
 
@@ -320,24 +368,39 @@ class _SessionViewState extends State<SessionView>
               context: context,
               removeRight: railRightInset > 0,
               removeBottom: railBottomInset > 0,
-              child: ClipRect(
-                child: TouchControlLayer(
-                  controller: widget.controller,
-                  signals: widget.signals,
-                  videoReveal: _videoReveal,
-                  controlMode: settings.controlMode,
-                  displayMode: settings.displayMode,
-                  devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
-                  sensitivity: settings.cursorSensitivity,
-                  cursorScale: settings.cursorScale,
-                  magnifierEnabled: settings.precisionMagnifierEnabled,
-                  showPrecisionDock: settings.precisionDockEnabled,
-                  precisionDockBoundsKey: _precisionDockBoundsKey,
-                  pinchZoomEnabled: settings.pinchZoomEnabled,
-                  enableHaptics: settings.enableHaptics,
-                  onUserInteraction: () {},
-                  keyboardBar: _keyboardBar,
-                ),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final dpr = MediaQuery.devicePixelRatioOf(context);
+                  if (Platform.isAndroid &&
+                      constraints.maxWidth.isFinite &&
+                      constraints.maxHeight.isFinite &&
+                      constraints.maxWidth > 0 &&
+                      constraints.maxHeight > 0) {
+                    widget.controller.updateClientViewportPixels(
+                      constraints.maxWidth * dpr,
+                      constraints.maxHeight * dpr,
+                    );
+                  }
+                  return ClipRect(
+                    child: TouchControlLayer(
+                      controller: widget.controller,
+                      signals: widget.signals,
+                      videoReveal: _videoReveal,
+                      controlMode: settings.controlMode,
+                      displayMode: settings.displayMode,
+                      devicePixelRatio: dpr,
+                      sensitivity: settings.cursorSensitivity,
+                      cursorScale: settings.cursorScale,
+                      magnifierEnabled: settings.precisionMagnifierEnabled,
+                      showPrecisionDock: settings.precisionDockEnabled,
+                      precisionDockBoundsKey: _precisionDockBoundsKey,
+                      pinchZoomEnabled: settings.pinchZoomEnabled,
+                      enableHaptics: settings.enableHaptics,
+                      onUserInteraction: () {},
+                      keyboardBar: _keyboardBar,
+                    ),
+                  );
+                },
               ),
             ),
           ),

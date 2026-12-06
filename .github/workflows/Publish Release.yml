@@ -1,0 +1,117 @@
+name: Publish Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.3.0-custom.1)"
+        type: string
+        required: true
+        default: "v1.3.0-custom.1"
+      title:
+        description: "Release title"
+        type: string
+        required: true
+        default: "Osmium v1.3.0-custom.1 (Android 跟随分辨率 & 无障碍外接键盘转发)"
+      target_ref:
+        description: "Target branch or commit SHA for the release tag"
+        type: string
+        required: true
+        default: "master"
+      android_run_id:
+        description: "Workflow run ID of Build Mobile"
+        type: string
+        required: true
+      windows_run_id:
+        description: "Workflow run ID of Build and Package"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Download Artifacts & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android & Windows build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          WINDOWS_RUN_ID: ${{ inputs.windows_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl-android dl-windows stage
+
+          gh run download "${ANDROID_RUN_ID}" \
+            -R "${GITHUB_REPOSITORY}" \
+            -D dl-android
+
+          gh run download "${WINDOWS_RUN_ID}" \
+            -R "${GITHUB_REPOSITORY}" \
+            -p "Osmium-Installer-*" \
+            -p "Osmium-Portable-*" \
+            -D dl-windows
+
+          find dl-android -type f -name "*.apk" -exec cp {} stage/ \;
+          find dl-windows -type f \( -name "*.exe" -o -name "*.zip" \) -exec cp {} stage/ \;
+
+          (cd stage && sha256sum *.apk *.exe *.zip > SHA256SUMS.txt)
+          ls -lh stage/
+
+      - name: Generate release notes
+        env:
+          ANDROID_RUN_ID: ${{ inputs.android_run_id }}
+          WINDOWS_RUN_ID: ${{ inputs.windows_run_id }}
+        run: |
+          set -euo pipefail
+          apk_list=$(cd stage && ls -1 *.apk 2>/dev/null | sed 's/^/  - `/' | sed 's/$/`/')
+          win_list=$(cd stage && ls -1 *.exe *.zip 2>/dev/null | sed 's/^/  - `/' | sed 's/$/`/')
+          cat <<EOF > release-notes.md
+          基于 Osmium v1.3.0 新增 **Android 控制端** 与 **Windows 被控端** 两项增强功能：
+
+          ### 新增功能
+          1. **跟随本机（控制端）分辨率（Android 控 Windows）**
+             - 在 Android 端「我的 → 画面与性能 → 串流分辨率」及远控会话快捷控制面板中保留原有 \`720p / 1080p / 2K / 4K\` 串流上限选项，新增「跟随本机分辨率」。
+             - Windows 被控端按优先级处理：优先匹配受控物理显示器原生支持的分辨率并动态切换（不写入系统注册表）；物理显示器不支持时自动复用内置虚拟显示器驱动（\`OsmiumVdd\`）；在切回固定档位、切换显示器、会话断开或软件退出时自动恢复原显示器分辨率与拓扑。
+             - 支持会话内实时切换与横竖屏防抖自适应。
+          2. **Android 外接键盘系统快捷键转发（无障碍服务）**
+             - 新增无障碍服务拦截外接实体键盘快捷键（\`Win/Meta\`、\`Alt+Tab\`、\`Ctrl+Space\`、\`Esc\`、\`F1~F12\` 及组合修饰键等），复用原有 \`WinKeys\` 映射与输入通道发送。
+             - 仅在远控画面处于前台且无面板/聊天/软键盘遮罩时拦截；切后台或打开弹窗时立即放行并释放远端按键，防止卡键；内置双层防重复发送去重。
+             - 在「我的 → 操控」及会话快捷控制面板提供开关、实时授权状态及 Android 13+“允许受限设置”引导跳转。
+
+          ### 安装包说明
+          - **Android 控制端**（大多数手机/平板选 \`arm64-v8a\`；如曾安装官方正式签名版需先卸载再安装）：
+          ${apk_list}
+          - **Windows 被控端**：
+          ${win_list}
+          - 校验文件：\`SHA256SUMS.txt\`
+
+          ### 云端构建记录
+          - Android (\`Build Mobile\`): https://github.com/${GITHUB_REPOSITORY}/actions/runs/${ANDROID_RUN_ID}
+          - Windows (\`Build and Package\`): https://github.com/${GITHUB_REPOSITORY}/actions/runs/${WINDOWS_RUN_ID}
+          EOF
+
+      - name: Create and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+          TARGET_REF: ${{ inputs.target_ref }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" stage/* -R "${GITHUB_REPOSITORY}" --clobber
+            gh release edit "${TAG}" -R "${GITHUB_REPOSITORY}" \
+              --title "${TITLE}" \
+              --notes-file release-notes.md \
+              --draft=false
+          else
+            gh release create "${TAG}" stage/* \
+              -R "${GITHUB_REPOSITORY}" \
+              --target "${TARGET_REF}" \
+              --title "${TITLE}" \
+              --notes-file release-notes.md
+          fi

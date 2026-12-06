@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_keyboard_service_label">Osmium 外接键盘快捷键转发</string>
+    <string name="accessibility_keyboard_service_description">仅在 Osmium 远控画面处于前台时拦截外接实体键盘按键（如 Win、Alt+Tab、Ctrl+Space、Esc、F1-F12 等）并直接转发至被控电脑；离开远控画面或打开输入框时立即放行，不读取任何屏幕内容。</string>
+</resources>

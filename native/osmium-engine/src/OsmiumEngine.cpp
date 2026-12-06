@@ -11,6 +11,7 @@
 #include "GpuAdapterHelper.h"
 #include "UsbIpVirtualDevices.h"
 #include "VirtualDisplayManager.h"
+#include "HostDisplayModeController.h"
 #include "HostSystemAgent.h"
 #include "HostCapture.h"
 #include "HostPrivacyScreen.h"
@@ -241,6 +242,7 @@ namespace
         int32_t bitrateKbps = 20000;
         bool hdr = false;
         bool yuv444 = false;
+        bool matchClientResolution = false;
 
         bool operator==(const HostVideoSettings&) const = default;
     };
@@ -286,6 +288,7 @@ namespace
         OsmiumHostCallbacks callbacks{};
 
         HostCapture capture;
+        HostDisplayModeController displayModeCtrl;
         HostPrivacyScreen privacyScreen;
         HostVideoEncoder encoder;
         HostAudioCapture audio;
@@ -302,6 +305,8 @@ namespace
         int32_t activeDisplayIndex = 0;
         HostVideoSettings requestedVideoSettings;
         HostVideoSettings videoSettings;
+        int32_t lastVddWarnW = 0;
+        int32_t lastVddWarnH = 0;
         bool lastHostHdr = false;
         int32_t mouseMode = 0;
         bool hideHostCursorInHostMode = true;
@@ -309,6 +314,7 @@ namespace
         bool sessionLocked = false;
         bool secureDesktopActive = false;
         std::atomic<bool> desktopInputResetPending{false};
+        std::atomic<bool> displaySwitchRequested{false};
         bool virtualMouseRequested = false;
         bool virtualSpeakerRequested = false;
         bool virtualMicRequested = false;
@@ -1239,6 +1245,7 @@ namespace
             int dispIdx = 0;
             bool capCursor = false;
             HostVideoSettings settings;
+            const bool displaySwitched = ctx->displaySwitchRequested.exchange(false, std::memory_order_acq_rel);
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                 dispIdx = ctx->activeDisplayIndex;
@@ -1247,11 +1254,110 @@ namespace
                 capCursor = ctx->virtualMouseRequested || !ctx->hideHostCursorInHostMode;
             }
 
-            if (forceInitCapture || dispIdx != ctx->capture.GetDisplayIndex())
+            std::wstring captureTargetDevice = ctx->targetDisplayDeviceName;
+            bool needCaptureInit = forceInitCapture || dispIdx != ctx->capture.GetDisplayIndex();
+
+            if (!ctx->isExtendedDisplay)
             {
-                if (!ctx->capture.Initialize(dispIdx, capCursor, ctx->targetDisplayDeviceName))
+                auto beforeTopologyChange = [&]()
                 {
-                    if (!ctx->isExtendedDisplay && dispIdx != 0 && ctx->capture.Initialize(0, capCursor))
+                    ctx->capture.Shutdown();
+                };
+
+                if (displaySwitched && ctx->displayModeCtrl.IsActive())
+                {
+                    ctx->displayModeCtrl.Restore(beforeTopologyChange);
+                    needCaptureInit = true;
+                }
+
+                if (settings.matchClientResolution && settings.width > 0 && settings.height > 0)
+                {
+                    const std::wstring currentDeviceForMatch =
+                        (!displaySwitched && dispIdx == ctx->capture.GetDisplayIndex())
+                            ? ctx->capture.GetDeviceName()
+                            : std::wstring();
+                    const auto matchRes = ctx->displayModeCtrl.Apply(
+                        dispIdx,
+                        currentDeviceForMatch,
+                        settings.width,
+                        settings.height,
+                        settings.fps,
+                        beforeTopologyChange);
+                    if (matchRes.status == HostDisplayMatchStatus::AppliedPhysical ||
+                        matchRes.status == HostDisplayMatchStatus::AppliedVirtual ||
+                        matchRes.status == HostDisplayMatchStatus::Unchanged)
+                    {
+                        if (ctx->displayModeCtrl.IsActive())
+                        {
+                            dispIdx = matchRes.displayIndex;
+                            captureTargetDevice = matchRes.targetDeviceName;
+                        }
+                        if (matchRes.topologyOrModeChanged)
+                        {
+                            needCaptureInit = true;
+                        }
+                        {
+                            std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            ctx->lastVddWarnW = 0;
+                            ctx->lastVddWarnH = 0;
+                        }
+                    }
+                    else
+                    {
+                        if (matchRes.topologyOrModeChanged)
+                        {
+                            needCaptureInit = true;
+                        }
+                        if (matchRes.status == HostDisplayMatchStatus::VddUnavailable)
+                        {
+                            std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            if (ctx->lastVddWarnW != settings.width || ctx->lastVddWarnH != settings.height)
+                            {
+                                ctx->lastVddWarnW = settings.width;
+                                ctx->lastVddWarnH = settings.height;
+                                ctx->lastActionMsg = "CLIENT_RES_VDD_UNAVAILABLE";
+                                ++ctx->lastActionSeq;
+                            }
+                        }
+                    }
+                }
+                else if (ctx->displayModeCtrl.IsActive())
+                {
+                    const auto restoreRes = ctx->displayModeCtrl.Restore(beforeTopologyChange);
+                    dispIdx = restoreRes.displayIndex;
+                    captureTargetDevice.clear();
+                    needCaptureInit = true;
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                        ctx->activeDisplayIndex = dispIdx;
+                        ctx->lastVddWarnW = 0;
+                        ctx->lastVddWarnH = 0;
+                    }
+                }
+                else
+                {
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    ctx->lastVddWarnW = 0;
+                    ctx->lastVddWarnH = 0;
+                }
+            }
+
+            if (needCaptureInit)
+            {
+                if (!ctx->capture.Initialize(dispIdx, capCursor, captureTargetDevice))
+                {
+                    if (!ctx->isExtendedDisplay && ctx->displayModeCtrl.IsUsingVirtualDisplay())
+                    {
+                        const auto fallbackRes = ctx->displayModeCtrl.Restore(nullptr);
+                        dispIdx = fallbackRes.displayIndex;
+                        captureTargetDevice.clear();
+                    }
+                    if (!ctx->isExtendedDisplay && ctx->capture.Initialize(dispIdx, capCursor))
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                        ctx->activeDisplayIndex = dispIdx;
+                    }
+                    else if (!ctx->isExtendedDisplay && dispIdx != 0 && ctx->capture.Initialize(0, capCursor))
                     {
                         std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                         ctx->activeDisplayIndex = 0;
@@ -2505,6 +2611,7 @@ namespace
         ctx->audio.Stop();
         ctx->encoder.Shutdown();
         ctx->capture.Shutdown();
+        ctx->displayModeCtrl.Restore(nullptr);
         ctx->virtualUsb.StopAll();
         ctx->systemAgent.ResetOnDisconnect();
     }
@@ -2770,6 +2877,7 @@ namespace
                     }
                     if (changed)
                     {
+                        ctx->displaySwitchRequested.store(true, std::memory_order_release);
                         ctx->reconfigNeeded.store(true);
                     }
                     NotifyHostStatusDirty(ctx, changed, false);
@@ -2780,8 +2888,16 @@ namespace
                     const auto* p = reinterpret_cast<const proto::ControlVideoParamsPayload*>(plain.data());
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                     HostVideoSettings settings = ctx->requestedVideoSettings;
+                    const bool updatesResolution = (p->targetWidth >= 0 && p->targetHeight >= 0);
                     if (p->targetWidth >= 0) settings.width = p->targetWidth;
                     if (p->targetHeight >= 0) settings.height = p->targetHeight;
+                    if (updatesResolution)
+                    {
+                        settings.matchClientResolution =
+                            !ctx->isExtendedDisplay &&
+                            (p->hdr.flags & proto::kVideoParamsFlagMatchClientResolution) != 0 &&
+                            p->targetWidth > 0 && p->targetHeight > 0;
+                    }
                     if (p->fps > 0) settings.fps = p->fps;
                     if (p->bitrateKbps > 0) settings.bitrateKbps = p->bitrateKbps;
                     settings.hdr = (p->enableHdr != 0);
@@ -4747,6 +4863,7 @@ OSMIUM_API int32_t Osmium_Init(const char* gameControllerDbPath, OsmiumLogCallba
 OSMIUM_API void Osmium_Shutdown(void)
 {
     if (!g_Initialized) return;
+    HostDisplayModeController::RestoreAllActive();
     VirtualDisplayManager::Instance().UnplugAll();
     SDL_Quit();
     WSACleanup();

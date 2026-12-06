@@ -40,6 +40,19 @@
             </intent-filter>
         </activity>
 
+        <service
+            android:name=".OsmiumKeyboardAccessibilityService"
+            android:label="@string/accessibility_keyboard_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice.accessibilityservice"
+                android:resource="@xml/osmium_keyboard_accessibility_service" />
+        </service>
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

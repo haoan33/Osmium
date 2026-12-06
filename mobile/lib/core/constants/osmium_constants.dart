@@ -339,4 +339,120 @@ class WinKeys {
     PhysicalKeyboardKey.numpadEnter:
         const WinKeySpec(vk: 0x0D, scan: 0x1C, isExtended: true),
   };
+
+  /// Maps an Android `KeyEvent` keyCode (+ Linux scanCode) intercepted by the
+  /// accessibility service to the Windows virtual key + scan code table above.
+  static WinKeySpec? fromAndroidKey(int keyCode, int scanCode) {
+    if (keyCode == 4 && scanCode == 1) {
+      return esc;
+    }
+    return _byAndroidKeyCode[keyCode];
+  }
+
+  static final Map<int, WinKeySpec> _byAndroidKeyCode = {
+    111: esc, // KEYCODE_ESCAPE
+    61: tab, // KEYCODE_TAB
+    115: capsLock, // KEYCODE_CAPS_LOCK
+    59: lShift, // KEYCODE_SHIFT_LEFT
+    60: rShift, // KEYCODE_SHIFT_RIGHT
+    113: lCtrl, // KEYCODE_CTRL_LEFT
+    114: rCtrl, // KEYCODE_CTRL_RIGHT
+    57: lAlt, // KEYCODE_ALT_LEFT
+    58: rAlt, // KEYCODE_ALT_RIGHT
+    117: lWin, // KEYCODE_META_LEFT
+    118: rWin, // KEYCODE_META_RIGHT
+    82: contextMenu, // KEYCODE_MENU
+    62: space, // KEYCODE_SPACE
+    66: enter, // KEYCODE_ENTER
+    67: backspace, // KEYCODE_DEL
+    112: delete, // KEYCODE_FORWARD_DEL
+    124: insert, // KEYCODE_INSERT
+    122: home, // KEYCODE_MOVE_HOME
+    123: end, // KEYCODE_MOVE_END
+    92: pageUp, // KEYCODE_PAGE_UP
+    93: pageDown, // KEYCODE_PAGE_DOWN
+    120: printScreen, // KEYCODE_SYSRQ
+    116: scrollLock, // KEYCODE_SCROLL_LOCK
+    121: pause, // KEYCODE_BREAK
+    143: numLock, // KEYCODE_NUM_LOCK
+    19: arrowUp, // KEYCODE_DPAD_UP
+    20: arrowDown, // KEYCODE_DPAD_DOWN
+    21: arrowLeft, // KEYCODE_DPAD_LEFT
+    22: arrowRight, // KEYCODE_DPAD_RIGHT
+    131: f1,
+    132: f2,
+    133: f3,
+    134: f4,
+    135: f5,
+    136: f6,
+    137: f7,
+    138: f8,
+    139: f9,
+    140: f10,
+    141: f11,
+    142: f12,
+    7: byLabel['0']!,
+    8: byLabel['1']!,
+    9: byLabel['2']!,
+    10: byLabel['3']!,
+    11: byLabel['4']!,
+    12: byLabel['5']!,
+    13: byLabel['6']!,
+    14: byLabel['7']!,
+    15: byLabel['8']!,
+    16: byLabel['9']!,
+    69: byLabel['-']!,
+    70: byLabel['=']!,
+    68: byLabel['`']!,
+    29: byLabel['A']!,
+    30: byLabel['B']!,
+    31: byLabel['C']!,
+    32: byLabel['D']!,
+    33: byLabel['E']!,
+    34: byLabel['F']!,
+    35: byLabel['G']!,
+    36: byLabel['H']!,
+    37: byLabel['I']!,
+    38: byLabel['J']!,
+    39: byLabel['K']!,
+    40: byLabel['L']!,
+    41: byLabel['M']!,
+    42: byLabel['N']!,
+    43: byLabel['O']!,
+    44: byLabel['P']!,
+    45: byLabel['Q']!,
+    46: byLabel['R']!,
+    47: byLabel['S']!,
+    48: byLabel['T']!,
+    49: byLabel['U']!,
+    50: byLabel['V']!,
+    51: byLabel['W']!,
+    52: byLabel['X']!,
+    53: byLabel['Y']!,
+    54: byLabel['Z']!,
+    71: byLabel['[']!,
+    72: byLabel[']']!,
+    73: byLabel['\\']!,
+    74: byLabel[';']!,
+    75: byLabel['\'']!,
+    55: byLabel[',']!,
+    56: byLabel['.']!,
+    76: byLabel['/']!,
+    144: _byPhysicalKey[PhysicalKeyboardKey.numpad0]!,
+    145: _byPhysicalKey[PhysicalKeyboardKey.numpad1]!,
+    146: _byPhysicalKey[PhysicalKeyboardKey.numpad2]!,
+    147: _byPhysicalKey[PhysicalKeyboardKey.numpad3]!,
+    148: _byPhysicalKey[PhysicalKeyboardKey.numpad4]!,
+    149: _byPhysicalKey[PhysicalKeyboardKey.numpad5]!,
+    150: _byPhysicalKey[PhysicalKeyboardKey.numpad6]!,
+    151: _byPhysicalKey[PhysicalKeyboardKey.numpad7]!,
+    152: _byPhysicalKey[PhysicalKeyboardKey.numpad8]!,
+    153: _byPhysicalKey[PhysicalKeyboardKey.numpad9]!,
+    158: _byPhysicalKey[PhysicalKeyboardKey.numpadDecimal]!,
+    154: _byPhysicalKey[PhysicalKeyboardKey.numpadDivide]!,
+    155: _byPhysicalKey[PhysicalKeyboardKey.numpadMultiply]!,
+    156: _byPhysicalKey[PhysicalKeyboardKey.numpadSubtract]!,
+    157: _byPhysicalKey[PhysicalKeyboardKey.numpadAdd]!,
+    160: _byPhysicalKey[PhysicalKeyboardKey.numpadEnter]!,
+  };
 }
