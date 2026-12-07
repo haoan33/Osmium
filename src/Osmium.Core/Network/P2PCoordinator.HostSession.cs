@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Osmium.Core.Interop;
 using Osmium.Core.Models;
@@ -484,6 +485,12 @@ public sealed partial class P2PCoordinator : IDisposable
                     chatStunPort = bridge.StunPort > 0 ? bridge.StunPort : stunPort;
                     chatSamePublicNetwork = bridge.SamePublicNetwork;
 
+                    string? customRelayEndpoint = ExtractCustomRelayEndpoint(bridge.CandidatesJson, out string peerCandidatesJson);
+                    if (!string.IsNullOrEmpty(customRelayEndpoint))
+                    {
+                        _log.Info($"Client requested custom Aliyun relay: {customRelayEndpoint}");
+                    }
+
                     NativeMethods.Osmium_SetNatPunchConservative(_settings.Settings.ConservativeNatPunch ? 1 : 0);
                     NativeMethods.Osmium_SetTransportPunchHint(transport, bridge.PunchDelayMs,
                         bridge.SamePublicNetwork ? 1 : 0);
@@ -496,12 +503,12 @@ public sealed partial class P2PCoordinator : IDisposable
                         new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     bool hasSymmetricNat =
                         localCandidatesJson.Contains("\"nat-s", StringComparison.Ordinal) ||
-                        (!string.IsNullOrWhiteSpace(bridge.CandidatesJson) &&
-                         bridge.CandidatesJson.Contains("\"nat-s", StringComparison.Ordinal));
+                        (!string.IsNullOrWhiteSpace(peerCandidatesJson) &&
+                         peerCandidatesJson.Contains("\"nat-s", StringComparison.Ordinal));
                     bool bothHardSym =
                         localCandidatesJson.Contains("\"nat-sh\"", StringComparison.Ordinal) &&
-                        !string.IsNullOrWhiteSpace(bridge.CandidatesJson) &&
-                        bridge.CandidatesJson.Contains("\"nat-sh\"", StringComparison.Ordinal);
+                        !string.IsNullOrWhiteSpace(peerCandidatesJson) &&
+                        peerCandidatesJson.Contains("\"nat-sh\"", StringComparison.Ordinal);
 
 
                     if (audioTransport != IntPtr.Zero)
@@ -601,34 +608,47 @@ public sealed partial class P2PCoordinator : IDisposable
 
                                 if (!aReady && hostRelayAllowed && !audioCt.IsCancellationRequested)
                                 {
-                                    try
-                                    {
-                                        if (!skipDirectAudio || string.IsNullOrWhiteSpace(bridge.AudioRelayToken))
-                                        {
-                                            await _signaling.SendRelayFallbackAsync(sidForAudio, "audio");
-                                        }
-                                    }
-                                    catch
-                                    {
-                                    }
-
                                     RelayFallbackEventArgs? allocation = null;
-                                    string arToken = bridge.AudioRelayToken;
-                                    string arPath = string.IsNullOrWhiteSpace(bridge.AudioRelayPath)
-                                        ? "/relay-audio"
-                                        : bridge.AudioRelayPath;
-                                    if (string.IsNullOrWhiteSpace(arToken))
+                                    string arToken;
+                                    string arPath;
+                                    string audioRelayLabel;
+                                    if (!string.IsNullOrEmpty(customRelayEndpoint))
+                                    {
+                                        arToken = CustomAliyunRelayToken;
+                                        arPath = $"{customRelayEndpoint}/relay-audio";
+                                        audioRelayLabel = "Aliyun Audio Relay";
+                                    }
+                                    else
                                     {
                                         try
                                         {
-                                            var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
-                                                audioFbTcs.Task, sidForAudio, "audio", audioCt);
-                                            arToken = rf.AudioRelayToken;
-                                            if (!string.IsNullOrWhiteSpace(rf.AudioRelayPath))
-                                                arPath = rf.AudioRelayPath;
+                                            if (!skipDirectAudio || string.IsNullOrWhiteSpace(bridge.AudioRelayToken))
+                                            {
+                                                await _signaling.SendRelayFallbackAsync(sidForAudio, "audio");
+                                            }
                                         }
                                         catch
                                         {
+                                        }
+
+                                        arToken = bridge.AudioRelayToken;
+                                        arPath = string.IsNullOrWhiteSpace(bridge.AudioRelayPath)
+                                            ? "/relay-audio"
+                                            : bridge.AudioRelayPath;
+                                        audioRelayLabel = "Audio Relay";
+                                        if (string.IsNullOrWhiteSpace(arToken))
+                                        {
+                                            try
+                                            {
+                                                var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                                    audioFbTcs.Task, sidForAudio, "audio", audioCt);
+                                                arToken = rf.AudioRelayToken;
+                                                if (!string.IsNullOrWhiteSpace(rf.AudioRelayPath))
+                                                    arPath = rf.AudioRelayPath;
+                                            }
+                                            catch
+                                            {
+                                            }
                                         }
                                     }
 
@@ -638,7 +658,7 @@ public sealed partial class P2PCoordinator : IDisposable
                                             _settings.Settings.SignalingServerUrl);
                                         var relayUri = CloudRelayTransport.BuildRelayUri(
                                             sigNorm, arPath, sidForAudio, "host", arToken);
-                                        var aRelay = new CloudRelayTransport(audioTxLocal, "Audio Relay", _log);
+                                        var aRelay = new CloudRelayTransport(audioTxLocal, audioRelayLabel, _log);
                                         bool relayOk = await aRelay.ConnectAndBindAsync(
                                             relayUri, audioSessionToken, 2, GetEffectiveRelayConnectTimeoutMs(), audioCt, _signaling, allocation);
                                         if (relayOk && !audioCt.IsCancellationRequested)
@@ -714,8 +734,8 @@ public sealed partial class P2PCoordinator : IDisposable
                     }
 
                     bool skipDirectVideo = relayOnly || localCandidatesJson == "[]" ||
-                                           string.IsNullOrWhiteSpace(bridge.CandidatesJson) ||
-                                           bridge.CandidatesJson == "[]";
+                                           string.IsNullOrWhiteSpace(peerCandidatesJson) ||
+                                           peerCandidatesJson == "[]";
                     int maxDirectAttempts = GetEffectiveP2pMaxAttempts();
                     int p2pPunchTimeoutMs = GetEffectiveP2pPunchTimeoutMs();
                     async Task<bool> TryDirectVideoAsync()
@@ -747,7 +767,7 @@ public sealed partial class P2PCoordinator : IDisposable
                                 transport,
                                 sessionToken,
                                 2,
-                                bridge.CandidatesJson,
+                                peerCandidatesJson,
                                 p2pPunchTimeoutMs,
                                 out transportRoute,
                                 epSb,
@@ -785,31 +805,44 @@ public sealed partial class P2PCoordinator : IDisposable
                             return false;
                         }
 
-                        try
-                        {
-                            if (string.IsNullOrWhiteSpace(bridge.RelayToken) && !relayFallbackTcs.Task.IsCompleted)
-                            {
-                                await _signaling.SendRelayFallbackAsync(args.SessionId);
-                            }
-                        }
-                        catch
-                        {
-                        }
-
                         RelayFallbackEventArgs? allocation = null;
-                        string rToken = bridge.RelayToken;
-                        string rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
-                        if (string.IsNullOrWhiteSpace(rToken))
+                        string rToken;
+                        string rPath;
+                        string relayLabel;
+                        if (!string.IsNullOrEmpty(customRelayEndpoint))
+                        {
+                            rToken = CustomAliyunRelayToken;
+                            rPath = $"{customRelayEndpoint}/relay";
+                            relayLabel = "Aliyun Relay";
+                        }
+                        else
                         {
                             try
                             {
-                                var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
-                                    relayFallbackTcs.Task, args.SessionId, "video", CancellationToken.None);
-                                rToken = rf.RelayToken;
-                                if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
+                                if (string.IsNullOrWhiteSpace(bridge.RelayToken) && !relayFallbackTcs.Task.IsCompleted)
+                                {
+                                    await _signaling.SendRelayFallbackAsync(args.SessionId);
+                                }
                             }
                             catch
                             {
+                            }
+
+                            rToken = bridge.RelayToken;
+                            rPath = string.IsNullOrWhiteSpace(bridge.RelayPath) ? "/relay" : bridge.RelayPath;
+                            relayLabel = "Relay";
+                            if (string.IsNullOrWhiteSpace(rToken))
+                            {
+                                try
+                                {
+                                    var rf = allocation = await _signaling.WaitForRelayAllocationAsync(
+                                        relayFallbackTcs.Task, args.SessionId, "video", CancellationToken.None);
+                                    rToken = rf.RelayToken;
+                                    if (!string.IsNullOrWhiteSpace(rf.RelayPath)) rPath = rf.RelayPath;
+                                }
+                                catch
+                                {
+                                }
                             }
                         }
 
@@ -819,7 +852,7 @@ public sealed partial class P2PCoordinator : IDisposable
                         string sigNorm = SignalingClient.NormalizeServerUrl(_settings.Settings.SignalingServerUrl);
                         var relayUri =
                             CloudRelayTransport.BuildRelayUri(sigNorm, rPath, args.SessionId, "host", rToken);
-                        hostRelay = new CloudRelayTransport(transport, "Relay", _log);
+                        hostRelay = new CloudRelayTransport(transport, relayLabel, _log);
                         bool relayOk = await hostRelay.ConnectAndBindAsync(relayUri, sessionToken, 2,
                             GetEffectiveRelayConnectTimeoutMs(), CancellationToken.None, _signaling, allocation);
                         if (!relayOk)
@@ -1797,6 +1830,54 @@ public sealed partial class P2PCoordinator : IDisposable
         {
             HostSessionEnded?.Invoke(notifyEndedReason);
             RemoteSessionStateChanged?.Invoke();
+        }
+    }
+
+    private const string CustomAliyunRelayToken = "5430dc21030a5c8bcab5a6e6d5482004";
+    private const string CustomRelayMarkerType = "osmium-relay";
+
+    private static string? ExtractCustomRelayEndpoint(string? candidatesJson, out string filteredCandidatesJson)
+    {
+        filteredCandidatesJson = string.IsNullOrWhiteSpace(candidatesJson) ? "[]" : candidatesJson;
+        if (string.IsNullOrWhiteSpace(candidatesJson) || candidatesJson.Trim() == "[]") return null;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(candidatesJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return null;
+
+            string? customEndpoint = null;
+            var kept = new List<JsonElement>();
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object &&
+                    item.TryGetProperty("type", out var typeProp) &&
+                    string.Equals(typeProp.GetString(), CustomRelayMarkerType, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (customEndpoint == null &&
+                        item.TryGetProperty("ip", out var ipProp) &&
+                        item.TryGetProperty("port", out var portProp) &&
+                        IPAddress.TryParse(ipProp.GetString(), out var ipAddr) &&
+                        ipAddr.AddressFamily == AddressFamily.InterNetwork &&
+                        portProp.TryGetInt32(out int port) &&
+                        port is >= 1 and <= 65535)
+                    {
+                        customEndpoint = $"ws://{ipAddr}:{port}";
+                    }
+                    continue;
+                }
+                kept.Add(item.Clone());
+            }
+
+            if (customEndpoint != null)
+            {
+                filteredCandidatesJson = kept.Count == 0 ? "[]" : JsonSerializer.Serialize(kept);
+            }
+            return customEndpoint;
+        }
+        catch
+        {
+            return null;
         }
     }
 

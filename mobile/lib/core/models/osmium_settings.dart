@@ -158,6 +158,7 @@ class OsmiumSettings {
     this.enableAudio = true,
     this.enableEncryption = true,
     this.relayOnly = false,
+    this.useCustomAliyunRelay = false,
     this.conservativeNatPunch = false,
     this.connectionRouteOrder = ConnectionRouteMode.defaultOrderCodes,
     this.enabledConnectionRoutes = ConnectionRouteMode.defaultOrderCodes,
@@ -291,6 +292,7 @@ class OsmiumSettings {
   final bool enableAudio;
   final bool enableEncryption;
   final bool relayOnly;
+  final bool useCustomAliyunRelay;
   final bool conservativeNatPunch;
   final List<int> connectionRouteOrder;
   final List<int> enabledConnectionRoutes;
@@ -372,6 +374,7 @@ class OsmiumSettings {
     bool? enableAudio,
     bool? enableEncryption,
     bool? relayOnly,
+    bool? useCustomAliyunRelay,
     bool? conservativeNatPunch,
     List<int>? connectionRouteOrder,
     List<int>? enabledConnectionRoutes,
@@ -424,6 +427,7 @@ class OsmiumSettings {
       enableAudio: enableAudio ?? this.enableAudio,
       enableEncryption: enableEncryption ?? this.enableEncryption,
       relayOnly: relayOnly ?? this.relayOnly,
+      useCustomAliyunRelay: useCustomAliyunRelay ?? this.useCustomAliyunRelay,
       conservativeNatPunch: conservativeNatPunch ?? this.conservativeNatPunch,
       connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
         connectionRouteOrder ?? this.connectionRouteOrder,
@@ -476,6 +480,7 @@ class OsmiumSettings {
     'enableAudio': enableAudio,
     'enableEncryption': enableEncryption,
     'relayOnly': relayOnly,
+    'useCustomAliyunRelay': useCustomAliyunRelay,
     'conservativeNatPunch': conservativeNatPunch,
     'connectionRouteOrder': ConnectionRouteMode.normalizeOrder(
       connectionRouteOrder,
@@ -562,6 +567,7 @@ class OsmiumSettings {
       enableAudio: json['enableAudio'] != false,
       enableEncryption: json['enableEncryption'] != false,
       relayOnly: json['relayOnly'] == true,
+      useCustomAliyunRelay: json['useCustomAliyunRelay'] == true,
       conservativeNatPunch: json['conservativeNatPunch'] == true,
       connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
         ConnectionRouteMode.parseCodeList(

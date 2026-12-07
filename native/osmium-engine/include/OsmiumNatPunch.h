@@ -853,10 +853,10 @@ namespace osmium::natpunch
         {
             if (!conservative && localTight1k)
             {
-                // Local tight PBA (<1k) attacking a wide peer: spend extra probes across [1024..65535].
-                plan.extraSockets = 64;
-                plan.sweepPortsPerSocket = 44;
-                plan.sweepPortsPerSocketRetry = 32;
+                // Local tight PBA (<1k) attacking a wide peer: boost probes uniformly across [1024..65535].
+                plan.extraSockets = 112;
+                plan.sweepPortsPerSocket = 72;
+                plan.sweepPortsPerSocketRetry = 56;
                 plan.sweepSpreadMs = 2400;
             }
             else
@@ -872,9 +872,9 @@ namespace osmium::natpunch
         if (localWide && (peerCluster == PeerPortCluster::TightPba1k || peerCluster == PeerPortCluster::MediumPba4k))
         {
             // Wide local NAT attacking a clustered peer: densely cover the peer's narrow cluster.
-            plan.extraSockets = conservative ? 32 : 80;
-            plan.sweepPortsPerSocket = conservative ? 20 : 36;
-            plan.sweepPortsPerSocketRetry = conservative ? 16 : 28;
+            plan.extraSockets = conservative ? 32 : 128;
+            plan.sweepPortsPerSocket = conservative ? 20 : 64;
+            plan.sweepPortsPerSocketRetry = conservative ? 16 : 48;
             plan.sweepSpreadMs = 2300;
             return plan;
         }
@@ -1038,14 +1038,8 @@ namespace osmium::natpunch
                     const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 2048);
                     appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
                 }
-                else
-                {
-                    // Keep anchor neighborhoods compact when hints span >4k so most budget covers [1024..65535].
-                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 96)),
-                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 96)));
-                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort2) - 96)),
-                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort2) + 96)));
-                }
+                // When hints span >4k (wide random / per-dstPort NAT), skip STUN anchor bias so
+                // every probe uniformly samples [1024..65535] instead of wasting sockets on STUN ports.
             }
             else if (hasH1 && !hasH2)
             {

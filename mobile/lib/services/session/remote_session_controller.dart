@@ -630,6 +630,33 @@ class RemoteSessionController extends ChangeNotifier {
     return 3;
   }
 
+  static String _withCustomRelayMarker(String jsonStr, bool enabled) {
+    if (!enabled) return jsonStr;
+    final trimmed = jsonStr.trim();
+    final list = <dynamic>[];
+    if (trimmed.isNotEmpty && trimmed != '[]') {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map &&
+                (item['type'] ?? '').toString().toLowerCase() ==
+                    OsmiumConstants.customRelayMarkerType) {
+              continue;
+            }
+            list.add(item);
+          }
+        }
+      } catch (_) {}
+    }
+    list.add({
+      'ip': OsmiumConstants.customAliyunRelayHost,
+      'port': OsmiumConstants.customAliyunRelayPort,
+      'type': OsmiumConstants.customRelayMarkerType,
+    });
+    return jsonEncode(list);
+  }
+
   static String _filterCandidatesJson(String jsonStr, int allowedMask) {
     final trimmed = jsonStr.trim();
     if ((allowedMask & 0x0E) == 0) return '[]';
@@ -671,6 +698,7 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     final epoch = ++_connectEpoch;
+    final useCustomAliyunRelay = _settings.useCustomAliyunRelay;
     final routePlan = req.routePlanOverride ?? _settings.effectiveConnectionPlan;
     final (allowedRouteMask, lanRank, v6Rank, v4Rank) = _computeRoutePreference(
       routePlan,
@@ -1107,13 +1135,17 @@ class RemoteSessionController extends ChangeNotifier {
         }
       }
 
+      final authCandidatesJson = _withCustomRelayMarker(
+        relayOnly ? '[]' : localCandidatesJson,
+        useCustomAliyunRelay,
+      );
       final authSent = signaling.sendConnectAuth(
         sessionId: sid,
         targetDeviceId: req.targetDeviceId,
         authTagBase64: challenge.boundAuth
             ? base64Encode(material.bindSignalingAuthTag())
             : material.authTagBase64,
-        candidatesJson: relayOnly ? '[]' : localCandidatesJson,
+        candidatesJson: authCandidatesJson,
         audioCandidatesJson: relayOnly ? '[]' : localAudioCandidatesJson,
       );
       if (!authSent) {
@@ -1125,7 +1157,7 @@ class RemoteSessionController extends ChangeNotifier {
         if (!aborted() && !bridgeComp.isCompleted) {
           signaling.sendBridgeCandidates(
             sessionId: sid,
-            candidatesJson: relayOnly ? '[]' : localCandidatesJson,
+            candidatesJson: authCandidatesJson,
             audioCandidatesJson: relayOnly ? '[]' : localAudioCandidatesJson,
           );
         }
@@ -1173,6 +1205,7 @@ class RemoteSessionController extends ChangeNotifier {
               bridge: bridge,
               relayOnly: relayOnly || relayFirst,
               allowRelay: allowRelay,
+              useCustomAliyunRelay: useCustomAliyunRelay,
               allowedMask: allowedRouteMask,
               engineFactory: engineFactory,
             ),
@@ -1247,36 +1280,47 @@ class RemoteSessionController extends ChangeNotifier {
       Future<bool> switchToRelay() async {
         _setPhase(
           SessionPhase.connectingRelay,
-          '正在连接云端中继',
+          useCustomAliyunRelay ? '正在连接阿里云中转' : '正在连接云端中继',
         );
         RelayFallbackEvent? allocation;
-        var relayToken = bridge.relayToken;
-        if (relayToken.trim().isEmpty && !relayFallbackComp.isCompleted) {
-          signaling.sendRelayFallback(sessionId: sid);
-        }
-        var relayPath = bridge.relayPath;
-        if (relayToken.trim().isEmpty) {
-          try {
-            final rf = await signaling.waitForRelayAllocation(
-              relayFallbackComp.future,
-              sessionId: sid,
-              channel: 'video',
-              cancelled: aborted,
-              showQueue: (queue) {
-                if (!aborted()) {
-                  _setPhase(SessionPhase.connectingRelay,
-                    '中继满载，排队第 ${queue.position} 位，共 ${queue.total} 人');
-                }
-              },
-            );
-            allocation = rf;
-            if (rf.relayToken.trim().isNotEmpty) relayToken = rf.relayToken;
-            if (rf.relayPath.trim().isNotEmpty) relayPath = rf.relayPath;
-          } catch (_) {}
+        var relayToken = useCustomAliyunRelay
+            ? OsmiumConstants.customAliyunRelayToken
+            : bridge.relayToken;
+        var relayPath = useCustomAliyunRelay
+            ? '${OsmiumConstants.customAliyunRelayEndpoint}/relay'
+            : bridge.relayPath;
+        if (!useCustomAliyunRelay) {
+          if (relayToken.trim().isEmpty && !relayFallbackComp.isCompleted) {
+            signaling.sendRelayFallback(sessionId: sid);
+          }
+          if (relayToken.trim().isEmpty) {
+            try {
+              final rf = await signaling.waitForRelayAllocation(
+                relayFallbackComp.future,
+                sessionId: sid,
+                channel: 'video',
+                cancelled: aborted,
+                showQueue: (queue) {
+                  if (!aborted()) {
+                    _setPhase(
+                      SessionPhase.connectingRelay,
+                      '中继满载，排队第 ${queue.position} 位，共 ${queue.total} 人',
+                    );
+                  }
+                },
+              );
+              allocation = rf;
+              if (rf.relayToken.trim().isNotEmpty) relayToken = rf.relayToken;
+              if (rf.relayPath.trim().isNotEmpty) relayPath = rf.relayPath;
+            } catch (_) {}
+          }
         }
         if (aborted() || relayToken.trim().isEmpty) return false;
 
-        _setPhase(SessionPhase.connectingRelay, '正在连接云端中继');
+        _setPhase(
+          SessionPhase.connectingRelay,
+          useCustomAliyunRelay ? '正在连接阿里云中转' : '正在连接云端中继',
+        );
         final route = allocation;
         final bool relayOk;
         if (route != null && route.routeId.isNotEmpty) {
@@ -1310,6 +1354,9 @@ class RemoteSessionController extends ChangeNotifier {
           );
         }
         if (aborted() || !relayOk) return false;
+        if (useCustomAliyunRelay) {
+          _videoRelayLocation = '阿里云杭州';
+        }
         _relayAttempts++;
         engine.configureTransportP2pUpgrade(
           transport: _transportHandle!,
@@ -1369,6 +1416,7 @@ class RemoteSessionController extends ChangeNotifier {
       );
 
       OsmiumSettings authSettingsFor(bool relay) {
+        if (useCustomAliyunRelay) return effectiveSettings;
         final limit = signaling.relayBitrateLimitKbps(sid);
         return relay && effectiveSettings.streamBitrateKbps > limit
             ? effectiveSettings.copyWith(autoBitrate: false, desiredBitrateKbps: limit)
@@ -1840,6 +1888,7 @@ class RemoteSessionController extends ChangeNotifier {
     required BridgeReadyEvent bridge,
     required bool relayOnly,
     required bool allowRelay,
+    required bool useCustomAliyunRelay,
     required int allowedMask,
     required OsmiumEngine Function() engineFactory,
   }) async {
@@ -1886,29 +1935,35 @@ class RemoteSessionController extends ChangeNotifier {
 
       if (!audioConnected && allowRelay && !aborted()) {
         RelayFallbackEvent? allocation;
-        var arToken = bridge.audioRelayToken;
-        if (!skipDirectAudio || arToken.trim().isEmpty) {
-          signaling.sendRelayFallback(sessionId: sessionId, channel: 'audio');
-        }
-        var arPath = bridge.audioRelayPath.isNotEmpty
-            ? bridge.audioRelayPath
-            : '/relay-audio';
-        if (arToken.trim().isEmpty) {
-          try {
-            final rf = await signaling.waitForRelayAllocation(
-              audioFallbackComp.future,
-              sessionId: sessionId,
-              channel: 'audio',
-              cancelled: aborted,
-            );
-            allocation = rf;
-            if (rf.audioRelayToken.trim().isNotEmpty) {
-              arToken = rf.audioRelayToken;
-            }
-            if (rf.audioRelayPath.trim().isNotEmpty) {
-              arPath = rf.audioRelayPath;
-            }
-          } catch (_) {}
+        var arToken = useCustomAliyunRelay
+            ? OsmiumConstants.customAliyunRelayToken
+            : bridge.audioRelayToken;
+        var arPath = useCustomAliyunRelay
+            ? '${OsmiumConstants.customAliyunRelayEndpoint}/relay-audio'
+            : (bridge.audioRelayPath.isNotEmpty
+                  ? bridge.audioRelayPath
+                  : '/relay-audio');
+        if (!useCustomAliyunRelay) {
+          if (!skipDirectAudio || arToken.trim().isEmpty) {
+            signaling.sendRelayFallback(sessionId: sessionId, channel: 'audio');
+          }
+          if (arToken.trim().isEmpty) {
+            try {
+              final rf = await signaling.waitForRelayAllocation(
+                audioFallbackComp.future,
+                sessionId: sessionId,
+                channel: 'audio',
+                cancelled: aborted,
+              );
+              allocation = rf;
+              if (rf.audioRelayToken.trim().isNotEmpty) {
+                arToken = rf.audioRelayToken;
+              }
+              if (rf.audioRelayPath.trim().isNotEmpty) {
+                arPath = rf.audioRelayPath;
+              }
+            } catch (_) {}
+          }
         }
 
         if (!aborted() && arToken.trim().isNotEmpty) {

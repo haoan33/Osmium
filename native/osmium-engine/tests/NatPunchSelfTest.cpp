@@ -162,10 +162,10 @@ int main()
 
     auto tightVsWide = PlanPunch(tightHardObs, NatKind::SymHard, 0, 45000, 12000);
     CHECK(tightVsWide.mode == PunchMode::SymToSymHard &&
-          tightVsWide.extraSockets == 64 && tightVsWide.sweepPortsPerSocket == 44);
+          tightVsWide.extraSockets == 112 && tightVsWide.sweepPortsPerSocket == 72);
     auto wideVsTight = PlanPunch(wideHardObs, NatKind::SymHard, 0, 62533, 62738);
     CHECK(wideVsTight.mode == PunchMode::SymToSymHard &&
-          wideVsTight.extraSockets == 80 && wideVsTight.sweepPortsPerSocket == 36);
+          wideVsTight.extraSockets == 128 && wideVsTight.sweepPortsPerSocket == 64);
     auto perDstPortNat = ClassifyNat({
         StunObservation{0, 1, 3478, ip, 22022},
         StunObservation{1, 2, 3478, ip, 22023},

@@ -5,6 +5,12 @@ class OsmiumConstants {
 
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
+  static const String customAliyunRelayHost = '121.40.61.194';
+  static const int customAliyunRelayPort = 49383;
+  static const String customAliyunRelayEndpoint =
+      'ws://$customAliyunRelayHost:$customAliyunRelayPort';
+  static const String customAliyunRelayToken = '5430dc21030a5c8bcab5a6e6d5482004';
+  static const String customRelayMarkerType = 'osmium-relay';
   static const String protocolVersion = '1.5.2.0';
   static const String minimumSupportedVersion = '1.3.0.0';
   static const String userAgent = 'Osmium-Mobile/$protocolVersion';

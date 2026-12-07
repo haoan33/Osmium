@@ -1979,6 +1979,20 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: '使用自建阿里云中转',
+                                  summary: s.useCustomAliyunRelay
+                                      ? '当前：杭州阿里云 (121.40.61.194)，连接时电脑端自动同步'
+                                      : '当前：原有官方上游服务器',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.swap_horiz_rounded,
+                                  ),
+                                  value: s.useCustomAliyunRelay,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(useCustomAliyunRelay: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: '保守打洞模式',
                                   summary: '路由器易断流或卡顿时开启，降低 P2P 探测并发',
                                   startAction: const OsmiumPrefIcon(

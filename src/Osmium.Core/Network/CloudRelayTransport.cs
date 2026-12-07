@@ -474,7 +474,7 @@ public sealed class CloudRelayTransport : IDisposable
         using var handler = new SocketsHttpHandler
         {
             Proxy = LocalProxyPolicy.Instance,
-            UseProxy = verifiedRelayIp == null,
+            UseProxy = verifiedRelayIp == null && !IPAddress.TryParse(relayUri.Host, out _),
             AllowAutoRedirect = allocation == null,
             ConnectCallback = async (context, token) =>
             {
