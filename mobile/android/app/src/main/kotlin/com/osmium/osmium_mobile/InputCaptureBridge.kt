@@ -28,7 +28,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         private const val TAP_SLOP = 24f
         private const val TAP_DRAG_ARM_WINDOW_MS = 230L
         private const val DOUBLE_TAP_MAX_DIST = 260f
-        private const val PINCH_LOCK_SPAN_DELTA = 16f
+        private const val PINCH_LOCK_SPAN_DELTA = 20f
+        private const val PINCH_ANCHORED_LOCK_SPAN_DELTA = 38f
+        private const val PINCH_MIN_BOTH_MOVE = 4.0f
+        private const val PINCH_SAME_DIR_COS = 0.25f
+        private const val PINCH_OPPOSING_COS = -0.15f
+        private const val PINCH_ANCHORED_RADIAL_RATIO = 0.80f
         private const val PINCH_STEP_SPAN = 18f
         private const val MULTI_SWIPE_LIVE_DIST = 56f
         private const val MULTI_SWIPE_LIFT_DIST = 32f
@@ -71,6 +76,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     private var tpTwoFingerMode = TP_TWO_UNDECIDED
     private var tpStartSpan = 0f
     private var tpPrevSpan = 0f
+    private var tpTwoFingerId0 = -1
+    private var tpTwoFingerId1 = -1
+    private var tpStartF0X = 0f
+    private var tpStartF0Y = 0f
+    private var tpStartF1X = 0f
+    private var tpStartF1Y = 0f
     private var tpScrollAccumX = 0f
     private var tpScrollAccumY = 0f
     private var tpPinchAccum = 0f
@@ -273,6 +284,92 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         return hypot(dx, dy)
     }
 
+    private fun clearTwoFingerStart() {
+        tpTwoFingerId0 = -1
+        tpTwoFingerId1 = -1
+        tpStartF0X = 0f
+        tpStartF0Y = 0f
+        tpStartF1X = 0f
+        tpStartF1Y = 0f
+    }
+
+    private fun initTwoFingerStart(event: MotionEvent) {
+        if (event.pointerCount < 2) {
+            clearTwoFingerStart()
+            return
+        }
+        tpTwoFingerId0 = event.getPointerId(0)
+        tpStartF0X = event.getX(0) * tpScaleX
+        tpStartF0Y = event.getY(0) * tpScaleY
+        tpTwoFingerId1 = event.getPointerId(1)
+        tpStartF1X = event.getX(1) * tpScaleX
+        tpStartF1Y = event.getY(1) * tpScaleY
+    }
+
+    private fun decideTwoFingerMode(
+        event: MotionEvent,
+        totalDist: Float,
+        totalSpanDelta: Float
+    ): Int {
+        val idx0 = event.findPointerIndex(tpTwoFingerId0)
+        val idx1 = event.findPointerIndex(tpTwoFingerId1)
+        if (idx0 < 0 || idx1 < 0) {
+            initTwoFingerStart(event)
+            return TP_TWO_UNDECIDED
+        }
+
+        val v0x = event.getX(idx0) * tpScaleX - tpStartF0X
+        val v0y = event.getY(idx0) * tpScaleY - tpStartF0Y
+        val v1x = event.getX(idx1) * tpScaleX - tpStartF1X
+        val v1y = event.getY(idx1) * tpScaleY - tpStartF1Y
+        val n0 = hypot(v0x, v0y)
+        val n1 = hypot(v1x, v1y)
+        val minMove = min(n0, n1)
+        val maxMove = max(n0, n1)
+        val cosSim = if (n0 > 1.5f && n1 > 1.5f) {
+            (v0x * v1x + v0y * v1y) / (n0 * n1)
+        } else {
+            null
+        }
+
+        // Same-direction motion means scrolling even when one finger starts slightly faster.
+        val sameDirection = minMove >= PINCH_MIN_BOTH_MOVE &&
+            cosSim != null &&
+            cosSim > PINCH_SAME_DIR_COS
+        val opposing = minMove >= PINCH_MIN_BOTH_MOVE &&
+            cosSim != null &&
+            cosSim <= PINCH_OPPOSING_COS
+        val absSpanDelta = abs(totalSpanDelta)
+        val radialAnchored = minMove < PINCH_MIN_BOTH_MOVE &&
+            maxMove > 0f &&
+            absSpanDelta >= maxMove * PINCH_ANCHORED_RADIAL_RATIO
+
+        if (!sameDirection) {
+            if ((opposing && absSpanDelta >= PINCH_LOCK_SPAN_DELTA && absSpanDelta >= totalDist * 0.65f) ||
+                (radialAnchored && absSpanDelta >= PINCH_ANCHORED_LOCK_SPAN_DELTA)
+            ) {
+                return TP_TWO_PINCH
+            }
+        }
+
+        if (sameDirection && totalDist >= 14f) {
+            return TP_TWO_SCROLL
+        }
+        if (totalDist >= 18f && absSpanDelta < totalDist * 0.55f) {
+            return TP_TWO_SCROLL
+        }
+        if (totalDist >= 28f) {
+            if (!sameDirection &&
+                absSpanDelta >= totalDist * 0.65f &&
+                (opposing || radialAnchored)
+            ) {
+                return TP_TWO_PINCH
+            }
+            return TP_TWO_SCROLL
+        }
+        return TP_TWO_UNDECIDED
+    }
+
     private fun cancelPendingSingleTap(): Boolean {
         val runnable = pendingSingleTapRunnable ?: return false
         mainHandler.removeCallbacks(runnable)
@@ -414,6 +511,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpTwoFingerMode = TP_TWO_UNDECIDED
                 tpStartSpan = 0f
                 tpPrevSpan = 0f
+                clearTwoFingerStart()
                 tpScrollAccumX = 0f
                 tpScrollAccumY = 0f
                 tpPinchAccum = 0f
@@ -471,6 +569,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     tpTwoFingerMode = TP_TWO_UNDECIDED
                     tpStartSpan = computeSpan(event)
                     tpPrevSpan = tpStartSpan
+                    initTwoFingerStart(event)
                     tpScrollAccumX = 0f
                     tpScrollAccumY = 0f
                     tpPinchAccum = 0f
@@ -482,6 +581,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     tpTwoFingerMode = TP_TWO_UNDECIDED
                     tpStartSpan = 0f
                     tpPrevSpan = 0f
+                    clearTwoFingerStart()
                     if (tpMultiFingerCount < 3) {
                         tpStartCentroidX = cx
                         tpStartCentroidY = cy
@@ -507,7 +607,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     tpPrevPointerCount = count
                     if (count == 2 && tpMaxPointers == 2) {
                         val span = computeSpan(event)
-                        if (tpStartSpan <= 0f) tpStartSpan = span
+                        if (tpStartSpan <= 0f) {
+                            tpStartSpan = span
+                            initTwoFingerStart(event)
+                        }
                         tpPrevSpan = span
                     } else {
                         tpPrevSpan = 0f
@@ -551,6 +654,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                             if (tpStartSpan <= 0f) {
                                 tpStartSpan = span
                                 tpPrevSpan = span
+                                initTwoFingerStart(event)
                             }
                             val spanDelta = span - tpPrevSpan
                             tpPrevSpan = span
@@ -561,9 +665,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
 
                             var justLockedPinch = false
                             if (tpTwoFingerMode == TP_TWO_UNDECIDED) {
-                                if (abs(totalSpanDelta) >= PINCH_LOCK_SPAN_DELTA &&
-                                    abs(totalSpanDelta) >= totalDist * 0.65f
-                                ) {
+                                val nextMode = decideTwoFingerMode(event, totalDist, totalSpanDelta)
+                                if (nextMode == TP_TWO_PINCH) {
                                     tpTwoFingerMode = TP_TWO_PINCH
                                     tpPinchAccum = totalSpanDelta
                                     justLockedPinch = true
@@ -571,20 +674,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                                         TAG,
                                         "pinch locked spanDelta=${totalSpanDelta.roundToInt()} centroidDist=${totalDist.roundToInt()}"
                                     )
-                                } else if (totalDist >= 18f && abs(totalSpanDelta) < totalDist * 0.55f) {
+                                } else if (nextMode == TP_TWO_SCROLL) {
                                     tpTwoFingerMode = TP_TWO_SCROLL
-                                } else if (totalDist >= 26f) {
-                                    if (abs(totalSpanDelta) >= totalDist * 0.65f) {
-                                        tpTwoFingerMode = TP_TWO_PINCH
-                                        tpPinchAccum = totalSpanDelta
-                                        justLockedPinch = true
-                                        Log.d(
-                                            TAG,
-                                            "pinch locked(fallback) spanDelta=${totalSpanDelta.roundToInt()} centroidDist=${totalDist.roundToInt()}"
-                                        )
-                                    } else {
-                                        tpTwoFingerMode = TP_TWO_SCROLL
-                                    }
                                 }
                             }
 
@@ -674,6 +765,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpPrevCentroidY = cy
                 tpPrevPointerCount = remaining
                 tpPrevSpan = 0f
+                clearTwoFingerStart()
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -747,6 +839,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpTwoFingerMode = TP_TWO_UNDECIDED
                 tpStartSpan = 0f
                 tpPrevSpan = 0f
+                clearTwoFingerStart()
                 tpMultiFingerCount = 0
                 tpMultiDeltaX = 0f
                 tpMultiDeltaY = 0f
@@ -779,6 +872,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         tpTwoFingerMode = TP_TWO_UNDECIDED
         tpStartSpan = 0f
         tpPrevSpan = 0f
+        clearTwoFingerStart()
         tpMultiFingerCount = 0
         tpMultiDeltaX = 0f
         tpMultiDeltaY = 0f
