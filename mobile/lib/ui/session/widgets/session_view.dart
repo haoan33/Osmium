@@ -57,6 +57,7 @@ class SessionView extends StatefulWidget {
     this.onApplyTouchEditing,
     required this.onDisconnect,
     required this.onRetry,
+    this.onSwitchConnectionRoute,
     this.chatOpen = false,
     this.chatUnreadCount = 0,
     this.chatSupported = true,
@@ -94,6 +95,7 @@ class SessionView extends StatefulWidget {
   final VoidCallback? onApplyTouchEditing;
   final VoidCallback onDisconnect;
   final VoidCallback onRetry;
+  final ValueChanged<ConnectionRouteMode?>? onSwitchConnectionRoute;
   final bool chatOpen;
   final int chatUnreadCount;
   final bool chatSupported;
@@ -533,6 +535,7 @@ class _SessionViewState extends State<SessionView>
               onOpenKeyboard: _setKeyboardMode,
               onClose: widget.onClosePanel,
               onDisconnect: widget.onDisconnect,
+              onSwitchConnectionRoute: widget.onSwitchConnectionRoute,
               onOpenChat: widget.onOpenChat,
               chatUnreadCount: widget.chatUnreadCount,
               chatSupported: widget.chatSupported,

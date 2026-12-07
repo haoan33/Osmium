@@ -62,6 +62,71 @@ class ConnectionHistoryEntry {
   }
 }
 
+enum ConnectionRouteMode {
+  lan(1, '局域网'),
+  ipv6(2, 'IPv6'),
+  ipv4(3, 'IPv4'),
+  relay(4, '中转');
+
+  const ConnectionRouteMode(this.routeCode, this.label);
+
+  /// Matches native transport route codes (`1=LAN`, `2=IPv6`, `3=IPv4`, `4=Relay`).
+  final int routeCode;
+  final String label;
+
+  static const List<int> defaultOrderCodes = [1, 2, 3, 4];
+
+  static ConnectionRouteMode? fromCode(int code) {
+    for (final mode in values) {
+      if (mode.routeCode == code) return mode;
+    }
+    return null;
+  }
+
+  static List<int> normalizeOrder(Iterable<int> raw) {
+    final result = <int>[];
+    for (final code in raw) {
+      if (fromCode(code) != null && !result.contains(code)) {
+        result.add(code);
+      }
+    }
+    for (final code in defaultOrderCodes) {
+      if (!result.contains(code)) result.add(code);
+    }
+    return List.unmodifiable(result);
+  }
+
+  static List<int> normalizeEnabled(Iterable<int> raw) {
+    final set = <int>{};
+    for (final code in raw) {
+      if (fromCode(code) != null) set.add(code);
+    }
+    if (set.isEmpty) {
+      return List.unmodifiable(defaultOrderCodes);
+    }
+    return List.unmodifiable(defaultOrderCodes.where(set.contains));
+  }
+
+  static List<int> parseCodeList(dynamic raw, List<int> fallback) {
+    if (raw is String) {
+      final parsed = raw
+          .split(',')
+          .map((e) => int.tryParse(e.trim()))
+          .whereType<int>()
+          .toList();
+      return parsed.isEmpty ? fallback : parsed;
+    }
+    if (raw is Iterable) {
+      final parsed = raw
+          .map((e) => e is num ? e.toInt() : int.tryParse('$e'))
+          .whereType<int>()
+          .toList();
+      return parsed.isEmpty ? fallback : parsed;
+    }
+    return fallback;
+  }
+}
+
 class OsmiumSettings {
   const OsmiumSettings({
     this.controlMode = ControlMode.directTouch,
@@ -94,6 +159,8 @@ class OsmiumSettings {
     this.enableEncryption = true,
     this.relayOnly = false,
     this.conservativeNatPunch = false,
+    this.connectionRouteOrder = ConnectionRouteMode.defaultOrderCodes,
+    this.enabledConnectionRoutes = ConnectionRouteMode.defaultOrderCodes,
     this.signalingServerOverride = '',
     this.osdLevel = OsdLevel.compact,
     this.themePreference = ThemePreference.system,
@@ -225,6 +292,39 @@ class OsmiumSettings {
   final bool enableEncryption;
   final bool relayOnly;
   final bool conservativeNatPunch;
+  final List<int> connectionRouteOrder;
+  final List<int> enabledConnectionRoutes;
+
+  List<ConnectionRouteMode> get orderedRouteModes =>
+      ConnectionRouteMode.normalizeOrder(
+        connectionRouteOrder,
+      ).map((c) => ConnectionRouteMode.fromCode(c)!).toList(growable: false);
+
+  List<ConnectionRouteMode> get enabledRouteModes =>
+      ConnectionRouteMode.normalizeEnabled(
+        enabledConnectionRoutes,
+      ).map((c) => ConnectionRouteMode.fromCode(c)!).toList(growable: false);
+
+  List<ConnectionRouteMode> get effectiveConnectionPlan {
+    if (relayOnly) return const [ConnectionRouteMode.relay];
+    final enabled = enabledRouteModes.toSet();
+    final plan = orderedRouteModes
+        .where(enabled.contains)
+        .toList(growable: false);
+    return plan.isEmpty ? const [ConnectionRouteMode.relay] : plan;
+  }
+
+  String get connectionRouteSummary {
+    final plan = effectiveConnectionPlan;
+    if (plan.length == ConnectionRouteMode.values.length &&
+        plan[0] == ConnectionRouteMode.lan &&
+        plan[1] == ConnectionRouteMode.ipv6 &&
+        plan[2] == ConnectionRouteMode.ipv4 &&
+        plan[3] == ConnectionRouteMode.relay) {
+      return '默认顺序';
+    }
+    return plan.map((e) => e.label).join(' → ');
+  }
   final String signalingServerOverride;
   final OsdLevel osdLevel;
 
@@ -273,6 +373,8 @@ class OsmiumSettings {
     bool? enableEncryption,
     bool? relayOnly,
     bool? conservativeNatPunch,
+    List<int>? connectionRouteOrder,
+    List<int>? enabledConnectionRoutes,
     String? signalingServerOverride,
     OsdLevel? osdLevel,
     ThemePreference? themePreference,
@@ -323,6 +425,12 @@ class OsmiumSettings {
       enableEncryption: enableEncryption ?? this.enableEncryption,
       relayOnly: relayOnly ?? this.relayOnly,
       conservativeNatPunch: conservativeNatPunch ?? this.conservativeNatPunch,
+      connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
+        connectionRouteOrder ?? this.connectionRouteOrder,
+      ),
+      enabledConnectionRoutes: ConnectionRouteMode.normalizeEnabled(
+        enabledConnectionRoutes ?? this.enabledConnectionRoutes,
+      ),
       signalingServerOverride:
           signalingServerOverride ?? this.signalingServerOverride,
       osdLevel: osdLevel ?? this.osdLevel,
@@ -369,6 +477,12 @@ class OsmiumSettings {
     'enableEncryption': enableEncryption,
     'relayOnly': relayOnly,
     'conservativeNatPunch': conservativeNatPunch,
+    'connectionRouteOrder': ConnectionRouteMode.normalizeOrder(
+      connectionRouteOrder,
+    ).join(','),
+    'enabledConnectionRoutes': ConnectionRouteMode.normalizeEnabled(
+      enabledConnectionRoutes,
+    ).join(','),
     'signalingServerOverride': signalingServerOverride,
     'osdLevel': osdLevel.index,
     'themePreference': themePreference.index,
@@ -449,6 +563,18 @@ class OsmiumSettings {
       enableEncryption: json['enableEncryption'] != false,
       relayOnly: json['relayOnly'] == true,
       conservativeNatPunch: json['conservativeNatPunch'] == true,
+      connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
+        ConnectionRouteMode.parseCodeList(
+          json['connectionRouteOrder'],
+          ConnectionRouteMode.defaultOrderCodes,
+        ),
+      ),
+      enabledConnectionRoutes: ConnectionRouteMode.normalizeEnabled(
+        ConnectionRouteMode.parseCodeList(
+          json['enabledConnectionRoutes'],
+          ConnectionRouteMode.defaultOrderCodes,
+        ),
+      ),
       signalingServerOverride:
           (json['signalingServerOverride'] ?? '').toString().trim(),
       osdLevel: enumAt(OsdLevel.values, json['osdLevel'], OsdLevel.compact),

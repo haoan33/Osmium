@@ -1105,6 +1105,17 @@ extern "C"
         static_cast<MobileTransport*>(transport)->SetPunchHint(punchDelayMs, samePublicNetwork != 0);
     }
 
+    void OsmiumMobile_SetTransportRoutePreference(
+        void* transport,
+        int32_t allowedMask,
+        int32_t lanRank,
+        int32_t v6Rank,
+        int32_t v4Rank)
+    {
+        if (!transport) return;
+        static_cast<MobileTransport*>(transport)->SetRoutePreference(allowedMask, lanRank, v6Rank, v4Rank);
+    }
+
     int32_t OsmiumMobile_EnableRelay(
         void* transport,
         const uint8_t* sessionToken16,

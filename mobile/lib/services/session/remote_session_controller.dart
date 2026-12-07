@@ -49,6 +49,7 @@ class SessionConnectRequest {
     this.extendedDisplayHeight = 0,
     this.extendedDisplayRefreshRate = 0,
     this.extendedDisplayInviteId = '',
+    this.routePlanOverride,
   });
 
   final String targetDeviceId;
@@ -61,6 +62,26 @@ class SessionConnectRequest {
   final int extendedDisplayHeight;
   final int extendedDisplayRefreshRate;
   final String extendedDisplayInviteId;
+  final List<ConnectionRouteMode>? routePlanOverride;
+
+  SessionConnectRequest copyWith({
+    List<ConnectionRouteMode>? routePlanOverride,
+    bool clearRoutePlanOverride = false,
+  }) => SessionConnectRequest(
+    targetDeviceId: targetDeviceId,
+    targetDeviceName: targetDeviceName,
+    accessCode: accessCode,
+    sameAccount: sameAccount,
+    viewOnly: viewOnly,
+    extendedDisplay: extendedDisplay,
+    extendedDisplayWidth: extendedDisplayWidth,
+    extendedDisplayHeight: extendedDisplayHeight,
+    extendedDisplayRefreshRate: extendedDisplayRefreshRate,
+    extendedDisplayInviteId: extendedDisplayInviteId,
+    routePlanOverride: clearRoutePlanOverride
+        ? null
+        : (routePlanOverride ?? this.routePlanOverride),
+  );
 }
 
 /// Runs one FFI call that owns a native transport. Production defers it to a
@@ -541,11 +562,103 @@ class RemoteSessionController extends ChangeNotifier {
   Future<void> connect(SessionConnectRequest req, {required String ltoken}) =>
       _connect(req, ltoken: ltoken, captchaRetried: false, authRetried: false);
 
+  Future<void> reconnectWithRoutePlan(
+    List<ConnectionRouteMode>? routePlan, {
+    required String ltoken,
+  }) async {
+    final prevReq = _request;
+    if (prevReq == null) return;
+    final nextReq = prevReq.copyWith(
+      routePlanOverride: routePlan,
+      clearRoutePlanOverride: routePlan == null,
+    );
+    await disconnect(notifySignaling: true, resetState: false);
+    if (_disposed) return;
+    _setPhase(SessionPhase.requesting, '正在切换连接方式');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (_disposed) return;
+    await _connect(
+      nextReq,
+      ltoken: ltoken,
+      captchaRetried: false,
+      authRetried: false,
+      allowBusyRetry: true,
+    );
+  }
+
+  static (int allowedMask, int lanRank, int v6Rank, int v4Rank)
+  _computeRoutePreference(List<ConnectionRouteMode> plan) {
+    var mask = 0;
+    var lanRank = 99;
+    var v6Rank = 99;
+    var v4Rank = 99;
+    var directOrder = 1;
+    for (final mode in plan) {
+      switch (mode) {
+        case ConnectionRouteMode.lan:
+          mask |= 1 << 1;
+          if (lanRank == 99) lanRank = directOrder++;
+          break;
+        case ConnectionRouteMode.ipv6:
+          mask |= 1 << 2;
+          if (v6Rank == 99) v6Rank = directOrder++;
+          break;
+        case ConnectionRouteMode.ipv4:
+          mask |= 1 << 3;
+          if (v4Rank == 99) v4Rank = directOrder++;
+          break;
+        case ConnectionRouteMode.relay:
+          break;
+      }
+    }
+    return (mask, lanRank, v6Rank, v4Rank);
+  }
+
+  static int _classifyCandidateRoute(String ip, String type) {
+    final t = type.trim().toLowerCase();
+    if (t == 'lan4' || t == 'lan6' || t == 'loopback') return 1;
+    if (ip.contains(':')) {
+      final lower = ip.trim().toLowerCase();
+      if (lower.startsWith('fe80:') ||
+          lower.startsWith('fc') ||
+          lower.startsWith('fd')) {
+        return 1;
+      }
+      return 2;
+    }
+    if (ip.isEmpty) return 0;
+    return 3;
+  }
+
+  static String _filterCandidatesJson(String jsonStr, int allowedMask) {
+    final trimmed = jsonStr.trim();
+    if ((allowedMask & 0x0E) == 0) return '[]';
+    if ((allowedMask & 0x0E) == 0x0E || trimmed.isEmpty || trimmed == '[]') {
+      return jsonStr;
+    }
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is! List) return jsonStr;
+      final filtered = decoded.where((item) {
+        if (item is! Map) return false;
+        final route = _classifyCandidateRoute(
+          (item['ip'] ?? '').toString(),
+          (item['type'] ?? '').toString(),
+        );
+        return route > 0 && (allowedMask & (1 << route)) != 0;
+      }).toList();
+      return jsonEncode(filtered);
+    } catch (_) {
+      return jsonStr;
+    }
+  }
+
   Future<void> _connect(
     SessionConnectRequest req, {
     required String ltoken,
     required bool captchaRetried,
     bool authRetried = false,
+    bool allowBusyRetry = false,
   }) async {
     if (_phase != SessionPhase.idle ||
         _transportHandle != null ||
@@ -558,7 +671,17 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     final epoch = ++_connectEpoch;
-    final relayOnly = _settings.relayOnly;
+    final routePlan = req.routePlanOverride ?? _settings.effectiveConnectionPlan;
+    final (allowedRouteMask, lanRank, v6Rank, v4Rank) = _computeRoutePreference(
+      routePlan,
+    );
+    final allowRelay = routePlan.contains(ConnectionRouteMode.relay);
+    final hasDirectRoute = (allowedRouteMask & 0x0E) != 0;
+    final relayOnly = !hasDirectRoute;
+    final relayFirst =
+        routePlan.isNotEmpty && routePlan.first == ConnectionRouteMode.relay;
+    final allowBackgroundUpgrade = hasDirectRoute && allowRelay && !relayFirst;
+    final needsWanStun = (allowedRouteMask & ((1 << 2) | (1 << 3))) != 0;
     _cancelling = false;
     _request = req;
     _hostName = req.targetDeviceName;
@@ -681,6 +804,7 @@ class RemoteSessionController extends ChangeNotifier {
 
     AccountChallengeInfo? captchaToSolve;
     bool authRetryNeeded = false;
+    bool hostBusyRetryNeeded = false;
 
     Future<T?> awaitOrReject<T>(
       Future<T> target,
@@ -701,6 +825,10 @@ class RemoteSessionController extends ChangeNotifier {
       }
       if (result is ConnectRejectEvent) {
         final numericCode = int.tryParse(result.code.trim());
+        if (allowBusyRetry && result.code.trim() == 'HOST_BUSY') {
+          hostBusyRetryNeeded = true;
+          return null;
+        }
         if (allowAuthRetry &&
             !authRetried &&
             refreshAuthToken != null &&
@@ -735,8 +863,8 @@ class RemoteSessionController extends ChangeNotifier {
     try {
       final engineFactory = _isolateEngineFactory;
       engine.setNatPunchConservative(_settings.conservativeNatPunch);
-      final preStunHost = relayOnly ? null : signaling.advertisedStunHost;
-      final preStunPort = relayOnly ? 0 : signaling.advertisedStunPort;
+      final preStunHost = needsWanStun ? signaling.advertisedStunHost : null;
+      final preStunPort = needsWanStun ? signaling.advertisedStunPort : 0;
 
       final nativeExtSpec = req.extendedDisplay
           ? resolveNativeExtendedDisplaySpec()
@@ -810,6 +938,18 @@ class RemoteSessionController extends ChangeNotifier {
         allowAuthRetry: true,
       );
       if (aborted()) return;
+      if (hostBusyRetryNeeded) {
+        await Future<void>.delayed(const Duration(milliseconds: 550));
+        if (_isStale(epoch)) return;
+        await _connect(
+          req,
+          ltoken: ltoken,
+          captchaRetried: captchaRetried,
+          authRetried: authRetried,
+          allowBusyRetry: false,
+        );
+        return;
+      }
       if (authRetryNeeded) {
         await _retryAfterAuthRefresh(req, captchaRetried, epoch);
         return;
@@ -899,7 +1039,7 @@ class RemoteSessionController extends ChangeNotifier {
       var transportRes = await claimProbe(preTransportFuture);
       preTransportFuture = null;
 
-      if (!relayOnly &&
+      if (needsWanStun &&
           !aborted() &&
           transportRes != null &&
           !transportRes.$2.contains('"srflx"') &&
@@ -923,8 +1063,20 @@ class RemoteSessionController extends ChangeNotifier {
         return;
       }
       _transportHandle = transportPtr;
+      if (hasDirectRoute) {
+        engine.setTransportRoutePreference(
+          transport: transportPtr,
+          allowedMask: allowedRouteMask,
+          lanRank: lanRank,
+          v6Rank: v6Rank,
+          v4Rank: v4Rank,
+        );
+      }
       final transportAddr = transportPtr.address;
-      var localCandidatesJson = transportRes.$2;
+      var localCandidatesJson = _filterCandidatesJson(
+        transportRes.$2,
+        allowedRouteMask,
+      );
 
       var localAudioCandidatesJson = '[]';
       if (preAudioTransportFuture != null) {
@@ -937,8 +1089,20 @@ class RemoteSessionController extends ChangeNotifier {
             return;
           }
           _audioTransportHandle = audioPtr;
+          if (hasDirectRoute) {
+            engine.setTransportRoutePreference(
+              transport: audioPtr,
+              allowedMask: allowedRouteMask,
+              lanRank: lanRank,
+              v6Rank: v6Rank,
+              v4Rank: v4Rank,
+            );
+          }
           if (audioTransportRes.$2.isNotEmpty) {
-            localAudioCandidatesJson = audioTransportRes.$2;
+            localAudioCandidatesJson = _filterCandidatesJson(
+              audioTransportRes.$2,
+              allowedRouteMask,
+            );
           }
         }
       }
@@ -1007,14 +1171,19 @@ class RemoteSessionController extends ChangeNotifier {
               audioTransport: audioPtr,
               audioSessionToken: audioSessionToken,
               bridge: bridge,
-              relayOnly: relayOnly,
+              relayOnly: relayOnly || relayFirst,
+              allowRelay: allowRelay,
+              allowedMask: allowedRouteMask,
               engineFactory: engineFactory,
             ),
           );
         }
       }
 
-      final peerCandidates = bridge.candidatesJson.trim();
+      final peerCandidates = _filterCandidatesJson(
+        bridge.candidatesJson.trim(),
+        allowedRouteMask,
+      );
       final skipDirectVideo = relayOnly ||
           peerCandidates.isEmpty || peerCandidates == '[]';
       const maxDirectAttempts = 2;
@@ -1037,7 +1206,10 @@ class RemoteSessionController extends ChangeNotifier {
             );
             if (aborted()) return false;
             if (refreshed != null && refreshed.trim().isNotEmpty) {
-              localCandidatesJson = refreshed;
+              localCandidatesJson = _filterCandidatesJson(
+                refreshed,
+                allowedRouteMask,
+              );
             }
             signaling.sendBridgeCandidates(
               sessionId: sid,
@@ -1141,9 +1313,9 @@ class RemoteSessionController extends ChangeNotifier {
         _relayAttempts++;
         engine.configureTransportP2pUpgrade(
           transport: _transportHandle!,
-          enabled: !relayOnly,
-          stunHost: relayOnly ? null : stunHost,
-          stunPort: relayOnly ? 0 : stunPort,
+          enabled: allowBackgroundUpgrade,
+          stunHost: allowBackgroundUpgrade ? stunHost : null,
+          stunPort: allowBackgroundUpgrade ? stunPort : 0,
           initialDelayMs: 1000,
           intervalMs: 15000,
         );
@@ -1151,15 +1323,31 @@ class RemoteSessionController extends ChangeNotifier {
       }
 
       var usedRelay = false;
-      final punched = await tryDirectVideo();
-      if (aborted()) return;
-      if (!punched) {
-        usedRelay = await switchToRelay();
-        if (aborted()) return;
-        if (!usedRelay) {
-          _fail(skipDirectVideo ? '云端中继连接失败' : '直连与云端中继均失败');
-          return;
+      var punched = false;
+      if (relayFirst) {
+        if (allowRelay) {
+          usedRelay = await switchToRelay();
+          if (aborted()) return;
         }
+        if (!usedRelay) {
+          punched = await tryDirectVideo();
+          if (aborted()) return;
+        }
+      } else {
+        punched = await tryDirectVideo();
+        if (aborted()) return;
+        if (!punched && allowRelay) {
+          usedRelay = await switchToRelay();
+          if (aborted()) return;
+        }
+      }
+      if (!punched && !usedRelay) {
+        _fail(
+          !allowRelay
+              ? '所选直连方式未连接成功'
+              : (skipDirectVideo ? '云端中继连接失败' : '直连与云端中继均失败'),
+        );
+        return;
       }
 
       if (aborted()) return;
@@ -1202,6 +1390,10 @@ class RemoteSessionController extends ChangeNotifier {
       if (aborted()) return;
 
       if (authOutcome.$1 == 0 && !usedRelay && _relayAttempts == 0) {
+        if (!allowRelay) {
+          _fail('直连握手超时，未允许使用中转');
+          return;
+        }
         if (await switchToRelay()) {
           usedRelay = true;
           engine.setTransportKcpEnabled(
@@ -1647,6 +1839,8 @@ class RemoteSessionController extends ChangeNotifier {
     required Uint8List audioSessionToken,
     required BridgeReadyEvent bridge,
     required bool relayOnly,
+    required bool allowRelay,
+    required int allowedMask,
     required OsmiumEngine Function() engineFactory,
   }) async {
     bool aborted() => _isStale(epoch);
@@ -1662,7 +1856,10 @@ class RemoteSessionController extends ChangeNotifier {
 
     try {
       var audioConnected = false;
-      final audioCandidates = bridge.audioCandidatesJson.trim();
+      final audioCandidates = _filterCandidatesJson(
+        bridge.audioCandidatesJson.trim(),
+        allowedMask,
+      );
       final skipDirectAudio = relayOnly ||
           audioCandidates.isEmpty || audioCandidates == '[]';
       if (!skipDirectAudio) {
@@ -1687,7 +1884,7 @@ class RemoteSessionController extends ChangeNotifier {
         }
       }
 
-      if (!audioConnected && !aborted()) {
+      if (!audioConnected && allowRelay && !aborted()) {
         RelayFallbackEvent? allocation;
         var arToken = bridge.audioRelayToken;
         if (!skipDirectAudio || arToken.trim().isEmpty) {

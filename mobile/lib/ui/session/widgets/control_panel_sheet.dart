@@ -33,6 +33,7 @@ class ControlPanelSheet extends StatefulWidget {
     required this.onOpenKeyboard,
     required this.onClose,
     required this.onDisconnect,
+    this.onSwitchConnectionRoute,
     this.onOpenChat,
     this.chatUnreadCount = 0,
     this.chatSupported = true,
@@ -54,6 +55,7 @@ class ControlPanelSheet extends StatefulWidget {
   final ValueChanged<KeyboardOverlayMode> onOpenKeyboard;
   final VoidCallback onClose;
   final VoidCallback onDisconnect;
+  final ValueChanged<ConnectionRouteMode?>? onSwitchConnectionRoute;
   final VoidCallback? onOpenChat;
   final int chatUnreadCount;
   final bool chatSupported;
@@ -378,6 +380,8 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
                 _buildDisplayGroup(),
                 const _SectionTitle('声音与传输'),
                 _buildAudioTransferGroup(),
+                const _SectionTitle('连接方式'),
+                _buildConnectionGroup(),
                 const _SectionTitle('系统'),
                 _buildSystemGroup(),
               ],
@@ -1137,6 +1141,54 @@ class _ControlPanelSheetState extends State<ControlPanelSheet>
             );
           },
         ),
+      ],
+    );
+  }
+
+  Widget _buildConnectionGroup() {
+    final route = widget.signals.stats.transportRoute;
+    const modes = ConnectionRouteMode.values;
+
+    return _Group(
+      padding: const EdgeInsets.all(8),
+      children: [
+        Row(
+          children: [
+            for (var i = 0; i < modes.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(
+                child: _QuickTile(
+                  icon: switch (modes[i]) {
+                    ConnectionRouteMode.lan => Icons.lan_outlined,
+                    ConnectionRouteMode.ipv6 => Icons.public_rounded,
+                    ConnectionRouteMode.ipv4 => Icons.hub_outlined,
+                    ConnectionRouteMode.relay => Icons.cloud_outlined,
+                  },
+                  label: modes[i].label,
+                  compact: true,
+                  active: route == modes[i].routeCode,
+                  onTap: widget.onSwitchConnectionRoute == null
+                      ? null
+                      : () {
+                          widget.onClose();
+                          widget.onSwitchConnectionRoute!(modes[i]);
+                        },
+                ),
+              ),
+            ],
+          ],
+        ),
+        if (widget.onSwitchConnectionRoute != null) ...[
+          const SizedBox(height: 6),
+          _GroupButton(
+            icon: Icons.refresh_rounded,
+            label: '按预设顺序重连',
+            onTap: () {
+              widget.onClose();
+              widget.onSwitchConnectionRoute!(null);
+            },
+          ),
+        ],
       ],
     );
   }

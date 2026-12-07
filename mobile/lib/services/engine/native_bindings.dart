@@ -223,6 +223,12 @@ class NativeBindings {
           void Function(Pointer<Void>, int, int)
         >('OsmiumMobile_SetTransportPunchHint');
 
+    setTransportRoutePreference = _lib
+        .lookupFunction<
+          Void Function(Pointer<Void>, Int32, Int32, Int32, Int32),
+          void Function(Pointer<Void>, int, int, int, int)
+        >('OsmiumMobile_SetTransportRoutePreference');
+
     enableRelay = _lib
         .lookupFunction<
           Int32 Function(Pointer<Void>, Pointer<Uint8>, Pointer<Utf8>),
@@ -602,6 +608,8 @@ class NativeBindings {
   )
   connectPeerP2P;
   late final void Function(Pointer<Void>, int, int) setTransportPunchHint;
+  late final void Function(Pointer<Void>, int, int, int, int)
+  setTransportRoutePreference;
   late final int Function(Pointer<Void>, Pointer<Uint8>, Pointer<Utf8>)
   enableRelay;
   late final int Function(Pointer<Void>, Pointer<Uint8>, int) pushRelayBatch;

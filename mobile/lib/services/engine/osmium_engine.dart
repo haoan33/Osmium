@@ -227,6 +227,24 @@ class OsmiumEngine {
     b.setTransportPunchHint(transport, punchDelayMs, samePublicNetwork ? 1 : 0);
   }
 
+  void setTransportRoutePreference({
+    required Pointer<Void> transport,
+    required int allowedMask,
+    required int lanRank,
+    required int v6Rank,
+    required int v4Rank,
+  }) {
+    final b = _bindings;
+    if (b == null || transport == nullptr) return;
+    b.setTransportRoutePreference(
+      transport,
+      allowedMask,
+      lanRank,
+      v6Rank,
+      v4Rank,
+    );
+  }
+
   TransportCreationResult? createLocalTransport() {
     final b = _bindings;
     if (b == null) return null;

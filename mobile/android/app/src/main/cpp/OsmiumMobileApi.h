@@ -156,6 +156,13 @@ OSMIUM_MOBILE_API void OsmiumMobile_SetTransportPunchHint(
     int32_t punchDelayMs,
     int32_t samePublicNetwork);
 
+OSMIUM_MOBILE_API void OsmiumMobile_SetTransportRoutePreference(
+    void* transport,
+    int32_t allowedMask,
+    int32_t lanRank,
+    int32_t v6Rank,
+    int32_t v4Rank);
+
 OSMIUM_MOBILE_API int32_t OsmiumMobile_EnableRelay(
     void* transport,
     const uint8_t* sessionToken16,

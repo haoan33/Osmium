@@ -303,6 +303,12 @@ namespace osmium::mobile
     {
         if (!candidatesJson || !*candidatesJson || m_Closed.load(std::memory_order_acquire)) return;
         auto parsed = ParseCandidatesJson(candidatesJson);
+        parsed.erase(
+            std::remove_if(parsed.begin(), parsed.end(), [this](const CandidateEndpoint& ep)
+            {
+                return !IsTierAllowed(ep.tier);
+            }),
+            parsed.end());
         if (parsed.empty()) return;
         {
             std::lock_guard<std::mutex> lock(m_TrickleMutex);
@@ -1210,6 +1216,12 @@ namespace osmium::mobile
         setNonBlock(m_Sock6);
 
         auto peerCandidates = ParseCandidatesJson(peerCandidatesJson);
+        peerCandidates.erase(
+            std::remove_if(peerCandidates.begin(), peerCandidates.end(), [this](const CandidateEndpoint& c)
+            {
+                return !IsTierAllowed(c.tier);
+            }),
+            peerCandidates.end());
         if (peerCandidates.empty())
         {
             LOGW("No valid peer candidates for direct P2P");
@@ -1370,8 +1382,15 @@ namespace osmium::mobile
         natpunch::PunchBudgetProfile budgetProfile = natpunch::GetEffectivePunchProfile(tStart);
         natpunch::PunchPlan plan{};
         int sweepBudget = 0;
-        uint64_t tStartNonLan = likelySameLan ? 220ULL : 0ULL;
-        int tStartPlan = likelySameLan ? 380 : ((hasTier2 && m_HasPublicV6) ? 100 : 0);
+        const int32_t lanRank = RankForTier(1);
+        const int32_t v6Rank = RankForTier(2);
+        const int32_t v4Rank = RankForTier(3);
+        const bool lanPreferredOverOthers =
+            IsTierAllowed(1) && hasRealLan && (lanRank < v6Rank) && (lanRank < v4Rank);
+        const bool v6PreferredOverV4 =
+            IsTierAllowed(2) && hasTier2 && m_HasPublicV6 && (v6Rank < v4Rank);
+        uint64_t tStartNonLan = (likelySameLan && lanPreferredOverOthers) ? 220ULL : 0ULL;
+        int tStartPlan = (likelySameLan && lanPreferredOverOthers) ? 380 : (v6PreferredOverV4 ? 100 : 0);
         uint64_t sweepStart = 0;
         uint64_t probeDeadline = tStart + static_cast<uint64_t>(std::max(500, punchTimeoutMs));
         uint64_t deadline = probeDeadline;
@@ -1622,9 +1641,10 @@ namespace osmium::mobile
                 lastBlastMs = now;
                 for (const auto& cand : peerCandidates)
                 {
+                    if (!IsTierAllowed(cand.tier)) continue;
                     if (cand.tier > 1 && elapsed < tStartNonLan) continue;
                     if (cand.tier == 2 && m_Sock6 < 0) continue;
-                    if (receivedAck && cand.tier > bestTier) continue;
+                    if (receivedAck && RankForTier(cand.tier) > RankForTier(bestTier)) continue;
                     if (localNominated && cand.tier == bestTier) continue;
                     if (cand.addr.ss_family == AF_INET6)
                     {
@@ -1647,7 +1667,7 @@ namespace osmium::mobile
                         if (errno != 0) lastTxErr = errno;
                     }
                 }
-                if (plan.IsDefault() && peerNat == natpunch::NatKind::Unknown &&
+                if (IsTierAllowed(3) && plan.IsDefault() && peerNat == natpunch::NatKind::Unknown &&
                     peerPublicIp != 0 && peerSrflxPort != 0 && !receivedPunch &&
                     !unknownNeighborSent && elapsed >= tStartNonLan && (attempt >= 2 || elapsed >= 450ULL))
                 {
@@ -2033,6 +2053,7 @@ namespace osmium::mobile
                             {
                                 if (IsSameAddr(c.addr, from)) { tier = c.tier; break; }
                             }
+                            if (!IsTierAllowed(tier)) continue;
                             const bool hasNominate =
                                 (type == proto::WireMsgType::PunchAck) &&
                                 ((buf[7] & natpunch::kPunchFlagNominate) != 0);
@@ -2067,7 +2088,7 @@ namespace osmium::mobile
                                 localNominated && rs == bestSock && IsSameAddr(from, bestPeer);
                             if (!replyNom) RawSendTo(rs, from, fromLen, punchAckPkt, sizeof(punchAckPkt));
 
-                            if (!receivedPunch || (!receivedAck && tier < bestTier))
+                            if (!receivedPunch || (!receivedAck && RankForTier(tier) < RankForTier(bestTier)))
                             {
                                 bestTier = tier;
                                 bestPeer = from;
@@ -2078,7 +2099,7 @@ namespace osmium::mobile
 
                             if (type == proto::WireMsgType::PunchAck)
                             {
-                                const bool upgraded = receivedAck && (tier < bestTier);
+                                const bool upgraded = receivedAck && (RankForTier(tier) < RankForTier(bestTier));
                                 if (!receivedAck || upgraded)
                                 {
                                     receivedAck = true;
@@ -2096,10 +2117,19 @@ namespace osmium::mobile
                                 if (isController)
                                 {
                                     const uint64_t rxElapsed = rxNow - tStart;
-                                    const bool waitForLan = (bestTier > 1) && likelySameLan && rxElapsed < 260ULL;
-                                    const bool waitForV6 = (bestTier > 2) && !likelySameLan &&
-                                                           hasTier2 && m_HasPublicV6 && rxElapsed < 180ULL;
-                                    if (!waitForLan && !waitForV6)
+                                    int32_t bestAvailableRank = 999;
+                                    if (IsTierAllowed(1) && hasRealLan)
+                                        bestAvailableRank = std::min(bestAvailableRank, lanRank);
+                                    if (IsTierAllowed(2) && hasTier2 && m_HasPublicV6)
+                                        bestAvailableRank = std::min(bestAvailableRank, v6Rank);
+                                    if (IsTierAllowed(3) && (!peerPublicEps.empty() || !plan.eps.empty() || sweepBudget > 0))
+                                        bestAvailableRank = std::min(bestAvailableRank, v4Rank);
+                                    const int32_t curRank = RankForTier(bestTier);
+                                    const bool waitForLan =
+                                        (curRank > lanRank) && IsTierAllowed(1) && hasRealLan && likelySameLan && rxElapsed < 260ULL;
+                                    const bool waitForBetterRank =
+                                        !waitForLan && (curRank > bestAvailableRank) && rxElapsed < 320ULL;
+                                    if (!waitForLan && !waitForBetterRank)
                                     {
                                         beginNomination(rxNow);
                                     }
@@ -2107,7 +2137,8 @@ namespace osmium::mobile
                                     {
                                         upgradeWaitDeadline = waitForLan
                                             ? std::min(tStart + 300ULL, rxNow + 150ULL)
-                                            : std::min(tStart + 220ULL, rxNow + 100ULL);
+                                            : std::min(probeDeadline > 200ULL ? probeDeadline - 200ULL : rxNow + 200ULL,
+                                                       std::min(tStart + 380ULL, rxNow + 220ULL));
                                     }
                                 }
                                 else if (ackGraceDeadline == 0)
@@ -3709,6 +3740,11 @@ namespace osmium::mobile
 
                 auto probe = std::make_shared<MobileTransport>();
                 probe->SetHostRole();
+                probe->SetRoutePreference(
+                    m_AllowedRouteMask.load(std::memory_order_acquire),
+                    m_LanRank.load(std::memory_order_acquire),
+                    m_V6Rank.load(std::memory_order_acquire),
+                    m_V4Rank.load(std::memory_order_acquire));
                 {
                     std::lock_guard<std::mutex> ul(m_UpgradeMutex);
                     if (m_UpgradeStop || m_Closed.load(std::memory_order_acquire) ||
@@ -3797,6 +3833,11 @@ namespace osmium::mobile
             }
 
             auto probe = std::make_shared<MobileTransport>();
+            probe->SetRoutePreference(
+                m_AllowedRouteMask.load(std::memory_order_acquire),
+                m_LanRank.load(std::memory_order_acquire),
+                m_V6Rank.load(std::memory_order_acquire),
+                m_V4Rank.load(std::memory_order_acquire));
             {
                 std::lock_guard<std::mutex> lock(m_UpgradeMutex);
                 if (m_UpgradeStop || m_Closed.load(std::memory_order_acquire)) break;
@@ -3812,6 +3853,24 @@ namespace osmium::mobile
                 std::lock_guard<std::mutex> lock(m_UpgradeMutex);
                 m_ActiveUpgradeProbe.reset();
                 continue;
+            }
+            if ((m_AllowedRouteMask.load(std::memory_order_acquire) & 0x0E) != 0x0E)
+            {
+                auto eps = ParseCandidatesJson(clientCands.c_str());
+                eps.erase(
+                    std::remove_if(eps.begin(), eps.end(), [this](const CandidateEndpoint& ep)
+                    {
+                        return !IsTierAllowed(ep.tier);
+                    }),
+                    eps.end());
+                if (eps.empty())
+                {
+                    probe->Close();
+                    std::lock_guard<std::mutex> lock(m_UpgradeMutex);
+                    m_ActiveUpgradeProbe.reset();
+                    continue;
+                }
+                clientCands = BuildCandidatesJson(eps);
             }
 
             uint8_t probeToken[16]{};

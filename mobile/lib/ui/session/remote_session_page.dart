@@ -29,6 +29,7 @@ class RemoteSessionPage extends ConsumerStatefulWidget {
 class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   late final RemoteSessionController _session;
   late final SessionSignals _signals;
+  late SessionConnectRequest _activeRequest = widget.request;
   StreamSubscription<RemoteChatPopupEvent>? _chatPopupSub;
   bool _panelOpen = false;
   bool _chatOpen = false;
@@ -87,16 +88,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
     setState(() {});
   }
 
-  Future<void> _startConnect() async {
-    final app = ref.read(appControllerProvider);
-    app.recordConnectionHistory(
-      deviceId: widget.request.targetDeviceId,
-      deviceName: widget.request.targetDeviceName,
-      savedAccessCode: widget.request.sameAccount
-          ? ''
-          : widget.request.accessCode,
-      sameAccount: widget.request.sameAccount,
-    );
+  Future<String> _resolveLtoken(AppController app) async {
     String ltoken = app.accountService.currentLtoken;
     final sess = app.accountService.session;
     if (app.accountService.isLoggedIn &&
@@ -110,11 +102,35 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
       await app.accountService.ensureAuthenticated();
       ltoken = app.accountService.currentLtoken;
     }
-    if (!mounted) return;
-    await _session.connect(
-      widget.request,
-      ltoken: ltoken,
+    return ltoken;
+  }
+
+  Future<void> _startConnect() async {
+    final app = ref.read(appControllerProvider);
+    final req = _activeRequest;
+    app.recordConnectionHistory(
+      deviceId: req.targetDeviceId,
+      deviceName: req.targetDeviceName,
+      savedAccessCode: req.sameAccount ? '' : req.accessCode,
+      sameAccount: req.sameAccount,
     );
+    final ltoken = await _resolveLtoken(app);
+    if (!mounted) return;
+    await _session.connect(req, ltoken: ltoken);
+  }
+
+  Future<void> _reconnectWithRouteMode(ConnectionRouteMode? mode) async {
+    final nextPlan = mode == null ? null : <ConnectionRouteMode>[mode];
+    setState(() {
+      _panelOpen = false;
+      _activeRequest = _activeRequest.copyWith(
+        routePlanOverride: nextPlan,
+        clearRoutePlanOverride: nextPlan == null,
+      );
+    });
+    final ltoken = await _resolveLtoken(ref.read(appControllerProvider));
+    if (!mounted) return;
+    await _session.reconnectWithRoutePlan(nextPlan, ltoken: ltoken);
   }
 
   Future<bool> _solveCaptcha(AccountChallengeInfo challenge) async {
@@ -410,6 +426,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
               onApplyTouchEditing: _applyTouchEditing,
               onDisconnect: _exitSession,
               onRetry: _startConnect,
+              onSwitchConnectionRoute: _reconnectWithRouteMode,
             ),
             if (_touchEditorOpen)
               TouchLayoutEditorSheet(

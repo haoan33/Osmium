@@ -131,6 +131,13 @@ namespace osmium::mobile
                                  std::memory_order_release);
             m_ServerSamePublicNet.store(samePublicNetwork, std::memory_order_release);
         }
+        void SetRoutePreference(int32_t allowedMask, int32_t lanRank, int32_t v6Rank, int32_t v4Rank)
+        {
+            m_AllowedRouteMask.store(allowedMask > 0 ? allowedMask : 0x0E, std::memory_order_release);
+            m_LanRank.store(lanRank > 0 ? lanRank : 99, std::memory_order_release);
+            m_V6Rank.store(v6Rank > 0 ? v6Rank : 99, std::memory_order_release);
+            m_V4Rank.store(v4Rank > 0 ? v4Rank : 99, std::memory_order_release);
+        }
         void RecordRttMs(uint32_t rttMs)
         {
             m_RttMs.store(rttMs, std::memory_order_relaxed);
@@ -241,7 +248,32 @@ namespace osmium::mobile
         bool m_QualityProbe = false;
         std::atomic<bool> m_VideoReassemblyStalled{false};
         std::atomic<bool> m_EncryptionEnabled{true};
+        static int32_t RouteFromTier(int tier)
+        {
+            if (tier == 1) return 1;
+            if (tier == 2) return 2;
+            if (tier >= 3) return 3;
+            return 0;
+        }
+        bool IsTierAllowed(int tier) const
+        {
+            const int32_t r = RouteFromTier(tier);
+            return r > 0 && (m_AllowedRouteMask.load(std::memory_order_acquire) & (1 << r)) != 0;
+        }
+        int32_t RankForTier(int tier) const
+        {
+            if (!IsTierAllowed(tier)) return 999;
+            if (tier == 1) return m_LanRank.load(std::memory_order_acquire);
+            if (tier == 2) return m_V6Rank.load(std::memory_order_acquire);
+            if (tier >= 3) return m_V4Rank.load(std::memory_order_acquire);
+            return 999;
+        }
+
         std::atomic<int32_t> m_Route{0};
+        std::atomic<int32_t> m_AllowedRouteMask{0x0E};
+        std::atomic<int32_t> m_LanRank{1};
+        std::atomic<int32_t> m_V6Rank{2};
+        std::atomic<int32_t> m_V4Rank{3};
         std::atomic<int32_t> m_PunchDelayMs{0};
         std::atomic<bool> m_ServerSamePublicNet{false};
         std::atomic<uint32_t> m_RttMs{0};

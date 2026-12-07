@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/models/account_models.dart';
 import '../../core/models/device_identity.dart';
+import '../../core/models/osmium_settings.dart';
 import '../../core/theme/osmium_motion.dart';
 import '../../core/theme/osmium_theme.dart';
 import '../../services/session/remote_session_controller.dart';
@@ -62,6 +63,14 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
   AccountDeviceDto? _sheetDevice;
   bool _sheetVisible = false;
 
+  AccountDeviceDto? _routeSheetDevice;
+  bool _routeSheetVisible = false;
+  List<ConnectionRouteMode> _routeOrderDraft = List<ConnectionRouteMode>.from(
+    ConnectionRouteMode.values,
+  );
+  Set<ConnectionRouteMode> _routeEnabledDraft =
+      Set<ConnectionRouteMode>.from(ConnectionRouteMode.values);
+
   AccountDeviceDto? _renameDevice;
   bool _renameVisible = false;
   late final TextEditingController _renameCtrl = TextEditingController();
@@ -97,6 +106,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
   void _syncDock() {
     _dockHidden?.value =
         _sheetVisible ||
+        _routeSheetVisible ||
         _renameVisible ||
         _powerConfirmVisible ||
         _powerResultVisible;
@@ -169,6 +179,44 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
     if (!_sheetVisible) return;
     setState(() => _sheetVisible = false);
     _syncDock();
+  }
+
+  void _openRouteOrderSheet(AccountDeviceDto device, AppController app) {
+    final s = app.sessionProfileFor(device.deviceId).apply(app.settings);
+    OsmiumHaptics.selection();
+    setState(() {
+      _routeSheetDevice = device;
+      _routeOrderDraft = List<ConnectionRouteMode>.from(s.orderedRouteModes);
+      _routeEnabledDraft = s.relayOnly
+          ? <ConnectionRouteMode>{ConnectionRouteMode.relay}
+          : Set<ConnectionRouteMode>.from(s.enabledRouteModes);
+      _routeSheetVisible = true;
+    });
+    _syncDock();
+  }
+
+  void _dismissRouteOrderSheet() {
+    if (!_routeSheetVisible) return;
+    setState(() => _routeSheetVisible = false);
+    _syncDock();
+  }
+
+  Future<void> _saveRouteOrderSheet(
+    AccountDeviceDto device,
+    AppController app,
+  ) async {
+    final profile = app.sessionProfileFor(device.deviceId);
+    final orderedCodes = _routeOrderDraft.map((e) => e.routeCode).toList();
+    final enabledCodes = _routeEnabledDraft.map((e) => e.routeCode).toList();
+    final isRelayOnly =
+        enabledCodes.length == 1 &&
+        enabledCodes.first == ConnectionRouteMode.relay.routeCode;
+    profile.settings['connectionRouteOrder'] = orderedCodes.join(',');
+    profile.settings['enabledConnectionRoutes'] = enabledCodes.join(',');
+    profile.settings['relayOnly'] = isRelayOnly;
+    OsmiumHaptics.confirm();
+    _dismissRouteOrderSheet();
+    await app.saveSessionProfile(device.deviceId, profile);
   }
 
   void _openRename(AccountDeviceDto device) {
@@ -578,6 +626,7 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
               ),
             ),
             _buildDeviceSheet(context, app, colors, isDark),
+            _buildRouteOrderSheet(context, app, colors, isDark),
             _buildRenameDialog(context),
             _buildPowerConfirmDialog(context, colors, isDark),
             _buildPowerResultDialog(context),
@@ -697,6 +746,30 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
                   },
                 ),
             ],
+            if (device.supportsRemoteHost)
+              MiuixArrowPreference(
+                title: '连接方式',
+                startAction: const OsmiumPrefIcon(Icons.swap_horiz_rounded),
+                endActions: [
+                  Flexible(
+                    child: MiuixText(
+                      app
+                          .sessionProfileFor(device.deviceId)
+                          .apply(app.settings)
+                          .connectionRouteSummary,
+                      style: theme.textStyles.body2.copyWith(
+                        color: colors.onSurfaceVariantSummary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+                onClick: () {
+                  OsmiumHaptics.selection();
+                  _dismissSheet();
+                  _openRouteOrderSheet(device, app);
+                },
+              ),
             if (device.isComputerDevice && !device.isOnline)
               MiuixArrowPreference(
                 title: '远程开机（网卡唤醒）',
@@ -800,6 +873,176 @@ class _DevicesTabState extends ConsumerState<DevicesTab> {
                 disabledColor: colors.disabledOnSecondaryVariant,
               ),
               onClick: () => _removeDevice(device),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRouteOrderSheet(
+    BuildContext context,
+    AppController app,
+    MiuixColors colors,
+    bool isDark,
+  ) {
+    final seed = _routeSheetDevice;
+    if (seed == null) return const SizedBox.shrink();
+    final device = app.accountDevices.firstWhere(
+      (d) => d.deviceId == seed.deviceId,
+      orElse: () => seed,
+    );
+    final theme = MiuixTheme.of(context);
+
+    return MiuixOverlayBottomSheet(
+      show: _routeSheetVisible,
+      title: '连接方式',
+      onDismissRequest: _dismissRouteOrderSheet,
+      onDismissFinished: () {
+        if (mounted) setState(() => _routeSheetDevice = null);
+        _syncDock();
+      },
+      insideMargin: const Size(0, 10),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < _routeOrderDraft.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 0.5,
+                  thickness: 0.5,
+                  color: colors.dividerLine,
+                ),
+              Builder(
+                builder: (context) {
+                  final mode = _routeOrderDraft[i];
+                  final enabled = _routeEnabledDraft.contains(mode);
+                  final activeRank = enabled
+                      ? _routeOrderDraft
+                              .take(i + 1)
+                              .where(_routeEnabledDraft.contains)
+                              .length
+                      : null;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 24,
+                          height: 24,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: enabled
+                                ? colors.primary.withValues(alpha: 0.14)
+                                : colors.surfaceContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: MiuixText(
+                            activeRank != null ? '$activeRank' : '-',
+                            style: theme.textStyles.body2.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: enabled
+                                  ? colors.primary
+                                  : colors.onSurfaceVariantSummary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: MiuixText(
+                            mode.label,
+                            style: theme.textStyles.headline2.copyWith(
+                              fontSize: 16,
+                              color: enabled
+                                  ? colors.onSurface
+                                  : colors.onSurfaceVariantSummary,
+                            ),
+                          ),
+                        ),
+                        MiuixIconButton(
+                          minWidth: 34,
+                          minHeight: 34,
+                          onPressed: i == 0
+                              ? null
+                              : () {
+                                  OsmiumHaptics.selection();
+                                  setState(() {
+                                    final item = _routeOrderDraft.removeAt(i);
+                                    _routeOrderDraft.insert(i - 1, item);
+                                  });
+                                },
+                          child: Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 18,
+                            color: i == 0
+                                ? colors.disabledOnSecondaryVariant
+                                : colors.onSurfaceVariantSummary,
+                          ),
+                        ),
+                        MiuixIconButton(
+                          minWidth: 34,
+                          minHeight: 34,
+                          onPressed: i == _routeOrderDraft.length - 1
+                              ? null
+                              : () {
+                                  OsmiumHaptics.selection();
+                                  setState(() {
+                                    final item = _routeOrderDraft.removeAt(i);
+                                    _routeOrderDraft.insert(i + 1, item);
+                                  });
+                                },
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 18,
+                            color: i == _routeOrderDraft.length - 1
+                                ? colors.disabledOnSecondaryVariant
+                                : colors.onSurfaceVariantSummary,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        MiuixSwitch(
+                          value: enabled,
+                          onChanged: (val) {
+                            if (!val && _routeEnabledDraft.length <= 1) return;
+                            OsmiumHaptics.selection();
+                            setState(() {
+                              if (val) {
+                                _routeEnabledDraft.add(mode);
+                              } else {
+                                _routeEnabledDraft.remove(mode);
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Expanded(
+                  child: MiuixTextButton(
+                    '取消',
+                    onPressed: _dismissRouteOrderSheet,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: MiuixTextButton(
+                    '确定',
+                    onPressed: () => _saveRouteOrderSheet(device, app),
+                    colors: MiuixButtonDefaults.buttonColorsPrimary(context),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
