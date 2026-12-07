@@ -148,6 +148,11 @@ public static class WinFspNative
             }
             catch (Exception ex)
             {
+                if (_moduleHandle != IntPtr.Zero)
+                {
+                    NativeLibrary.Free(_moduleHandle);
+                    _moduleHandle = IntPtr.Zero;
+                }
                 error = $"Failed to load WinFsp ({path}): {ex.Message}";
                 return null;
             }
@@ -605,7 +610,7 @@ public static class WinFspNative
             MountPointF = Load<FspFileSystemMountPointFDelegate>(module, "FspFileSystemMountPointF");
             AddDirInfo = Load<FspFileSystemAddDirInfoDelegate>(module, "FspFileSystemAddDirInfo");
             SetOperationGuardStrategy = Load<FspFileSystemSetOperationGuardStrategyDelegate>(
-                module, "FspFileSystemSetOperationGuardStrategy");
+                module, "FspFileSystemSetOperationGuardStrategyF");
         }
 
         private static T Load<T>(IntPtr module, string name) where T : Delegate
