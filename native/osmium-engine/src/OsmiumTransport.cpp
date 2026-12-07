@@ -867,13 +867,16 @@ namespace osmium
 
         addStunTarget("stun.chat.bilibili.com", 3478, false);
         addStunTarget("stun.miwifi.com", 3478, false);
-        addStunTarget("stun.nextcloud.com", 443, false);
+        addStunTarget("121.40.61.194", 443, false);
         addStunTarget(stunHost, stunPort, stunPort != 19302);
-        addStunTarget("stun.l.google.com", 19302, false);
+        addStunTarget("121.40.61.194", 19302, false);
+        addStunTarget("121.40.61.194", 3478, false);
         addStunTarget("stun.hitv.com", 3478, false);
         addStunTarget("stun.qq.com", 3478, false);
         addStunTarget("stun.cloudflare.com", 3478, false);
         addStunTarget("fwa.lifesizecloud.com", 3478, false);
+        addStunTarget("stun.nextcloud.com", 443, false);
+        addStunTarget("stun.l.google.com", 19302, false);
 
         ResolveStunTargets(stunTargets);
         const auto firstTarget = std::find_if(stunTargets.begin(), stunTargets.end(),
