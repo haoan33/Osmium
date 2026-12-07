@@ -866,13 +866,14 @@ namespace osmium
 
 
         addStunTarget("stun.chat.bilibili.com", 3478, false);
-        addStunTarget("stun.hitv.com", 3478, false);
-        addStunTarget(stunHost, stunPort, stunPort != 19302);
         addStunTarget("stun.miwifi.com", 3478, false);
+        addStunTarget("stun.nextcloud.com", 443, false);
+        addStunTarget(stunHost, stunPort, stunPort != 19302);
+        addStunTarget("stun.l.google.com", 19302, false);
+        addStunTarget("stun.hitv.com", 3478, false);
         addStunTarget("stun.qq.com", 3478, false);
         addStunTarget("stun.cloudflare.com", 3478, false);
         addStunTarget("fwa.lifesizecloud.com", 3478, false);
-        addStunTarget("stun.l.google.com", 19302, false);
 
         ResolveStunTargets(stunTargets);
         const auto firstTarget = std::find_if(stunTargets.begin(), stunTargets.end(),
@@ -994,15 +995,49 @@ namespace osmium
             }
         };
 
+        auto hasDiversePortsInObs = [&]() -> bool
+        {
+            if (natObs.size() < 2) return false;
+            const uint16_t firstPort = natObs.front().serverPort;
+            for (const auto& ob : natObs)
+            {
+                if (ob.serverPort != 0 && firstPort != 0 && ob.serverPort != firstPort) return true;
+            }
+            return false;
+        };
+
+        auto hasDiversePortsSent = [&]() -> bool
+        {
+            uint16_t firstPort = 0;
+            for (const auto& t : stunTargets)
+            {
+                if (t.sendSeq < 0 || t.port == 0) continue;
+                if (firstPort == 0) firstPort = t.port;
+                else if (t.port != firstPort) return true;
+            }
+            return false;
+        };
+
         auto waitStunReply = [&](uint64_t waitDeadlineMs, size_t wantObs, bool stopOnCone, bool stopOnIpChange = false)
         {
-            while (natObs.size() < wantObs || stopOnIpChange)
+            const bool waitForCrossPortSym = stopOnCone && hasDiversePortsSent();
+            while (true)
             {
                 if (stopOnIpChange && ipChangedReply) break;
-                if (!stopOnIpChange && stopOnCone && natObs.size() >= 2 &&
-                    natpunch::ClassifyNat(natObs).kind == natpunch::NatKind::Cone)
+                if (!stopOnIpChange)
                 {
-                    break;
+                    if (stopOnCone && natObs.size() >= 2 &&
+                        natpunch::ClassifyNat(natObs).kind == natpunch::NatKind::Cone)
+                    {
+                        break;
+                    }
+                    const bool needCrossPort = waitForCrossPortSym && !hasDiversePortsInObs() &&
+                        natObs.size() >= 2 &&
+                        natpunch::ClassifyNat(natObs).kind == natpunch::NatKind::SymEasy;
+                    if (natObs.size() >= wantObs && !needCrossPort)
+                    {
+                        break;
+                    }
                 }
                 uint64_t nowMs = NowMillis();
                 if (nowMs >= waitDeadlineMs) break;

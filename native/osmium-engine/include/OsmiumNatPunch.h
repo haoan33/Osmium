@@ -831,7 +831,37 @@ namespace osmium::natpunch
         const bool localWide = (local.portSpan > 4096);
         const bool localTight1k = (local.portSpan > 0 && local.portSpan <= 1024);
 
-        if (localWide || peerCluster == PeerPortCluster::Wide)
+        if (peerCluster == PeerPortCluster::Wide)
+        {
+            if (!conservative && localTight1k)
+            {
+                // Local tight PBA (<1k) attacking a wide peer: spend extra probes across [1024..65535].
+                plan.extraSockets = 64;
+                plan.sweepPortsPerSocket = 44;
+                plan.sweepPortsPerSocketRetry = 32;
+                plan.sweepSpreadMs = 2400;
+            }
+            else
+            {
+                plan.extraSockets = conservative ? 24 : kHardSymSocketsWide;
+                plan.sweepPortsPerSocket = conservative ? 18 : kHardSymPortsWide;
+                plan.sweepPortsPerSocketRetry = conservative ? 12 : kHardSymPortsWideRetry;
+                plan.sweepSpreadMs = kHardSymSpreadMsWide;
+            }
+            return plan;
+        }
+
+        if (localWide && (peerCluster == PeerPortCluster::TightPba1k || peerCluster == PeerPortCluster::MediumPba4k))
+        {
+            // Wide local NAT attacking a clustered peer: densely cover the peer's narrow cluster.
+            plan.extraSockets = conservative ? 32 : 80;
+            plan.sweepPortsPerSocket = conservative ? 20 : 36;
+            plan.sweepPortsPerSocketRetry = conservative ? 16 : 28;
+            plan.sweepSpreadMs = 2300;
+            return plan;
+        }
+
+        if (localWide)
         {
             plan.extraSockets = conservative ? 24 : kHardSymSocketsWide;
             plan.sweepPortsPerSocket = conservative ? 18 : kHardSymPortsWide;
@@ -941,10 +971,19 @@ namespace osmium::natpunch
             if (hasH1 && hasH2)
             {
                 const int diff = std::abs(static_cast<int>(hintPort1) - static_cast<int>(hintPort2));
+                const uint16_t minH = (std::min)(hintPort1, hintPort2);
+                const uint16_t maxH = (std::max)(hintPort1, hintPort2);
                 if (diff <= 256 && (hintPort1 >> 8) == (hintPort2 >> 8))
                 {
                     const uint16_t blkLo = static_cast<uint16_t>(hintPort1 & ~255u);
                     appendRange(blkLo, static_cast<uint16_t>(blkLo + 255u));
+                }
+                if (diff <= 256)
+                {
+                    // Search tightly around [minH, maxH] before widening to 512+ power-of-2 blocks.
+                    const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 48);
+                    const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 48);
+                    appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
                 }
                 if (diff <= 512 && (hintPort1 >> 9) == (hintPort2 >> 9))
                 {
@@ -966,15 +1005,6 @@ namespace osmium::natpunch
                     const uint16_t blkLo = static_cast<uint16_t>(hintPort1 & ~4095u);
                     appendRange(blkLo, static_cast<uint16_t>(blkLo + 4095u));
                 }
-                const uint16_t minH = (std::min)(hintPort1, hintPort2);
-                const uint16_t maxH = (std::max)(hintPort1, hintPort2);
-                if (diff <= 256)
-                {
-                    // Search tightly around [minH, maxH] first even if hints straddle a power-of-2 boundary.
-                    const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 96);
-                    const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 96);
-                    appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
-                }
                 if (diff <= 1024)
                 {
                     const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 256);
@@ -992,10 +1022,11 @@ namespace osmium::natpunch
                 }
                 else
                 {
-                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 256)),
-                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 256)));
-                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort2) - 256)),
-                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort2) + 256)));
+                    // Keep anchor neighborhoods compact when hints span >4k so most budget covers [1024..65535].
+                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 96)),
+                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 96)));
+                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort2) - 96)),
+                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort2) + 96)));
                 }
             }
             else if (hasH1 && !hasH2)

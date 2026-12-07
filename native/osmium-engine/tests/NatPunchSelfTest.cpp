@@ -160,6 +160,19 @@ int main()
           hardHardWide.sweepPortsPerSocketRetry == kHardSymPortsWideRetry &&
           (hardHardWide.extraSockets + 1) * hardHardWide.sweepPortsPerSocket <= 1600);
 
+    auto tightVsWide = PlanPunch(tightHardObs, NatKind::SymHard, 0, 45000, 12000);
+    CHECK(tightVsWide.mode == PunchMode::SymToSymHard &&
+          tightVsWide.extraSockets == 64 && tightVsWide.sweepPortsPerSocket == 44);
+    auto wideVsTight = PlanPunch(wideHardObs, NatKind::SymHard, 0, 62533, 62738);
+    CHECK(wideVsTight.mode == PunchMode::SymToSymHard &&
+          wideVsTight.extraSockets == 80 && wideVsTight.sweepPortsPerSocket == 36);
+    auto perDstPortNat = ClassifyNat({
+        StunObservation{0, 1, 3478, ip, 22022},
+        StunObservation{1, 2, 3478, ip, 22023},
+        StunObservation{2, 3, 443, ip, 9364}
+    }, 22024);
+    CHECK(perDstPortNat.kind == NatKind::SymHard && perDstPortNat.portSpan > 4096);
+
     auto hardHardConservative = PlanPunch(tightHardObs, NatKind::SymHard, 0, 26000, 25100,
                                           PunchBudgetProfile::Conservative);
     CHECK(hardHardConservative.mode == PunchMode::SymToSymHard &&
@@ -229,7 +242,14 @@ int main()
     crossBoundarySweep.Take(256, batchCross);
     for (uint16_t p : batchCross)
     {
-        CHECK(p >= 7971 && p <= 8294);
+        CHECK(p >= 8019 && p <= 8246);
+    }
+    PortSweep tightBoundarySweep(62533, 62738);
+    std::vector<uint16_t> batchTight;
+    tightBoundarySweep.Take(256, batchTight);
+    for (uint16_t p : batchTight)
+    {
+        CHECK(p >= 62485 && p <= 62786);
     }
     auto retryUnknown = PlanPunch(inc, NatKind::Unknown, 0, 8000, 0, PunchBudgetProfile::Balanced, false, 2);
     CHECK(retryUnknown.mode == PunchMode::SymToCone_SymSide && retryUnknown.sweepPorts &&
