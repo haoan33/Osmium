@@ -172,6 +172,11 @@ int main()
         StunObservation{2, 3, 443, ip, 9364}
     }, 22024);
     CHECK(perDstPortNat.kind == NatKind::SymHard && perDstPortNat.portSpan > 4096);
+    CHECK(NatCandidatePort({
+        StunObservation{0, 1, 3478, ip, 22022},
+        StunObservation{1, 2, 3478, ip, 22023},
+        StunObservation{2, 3, 443, ip, 9364}
+    }, 22022, ip, 0, true) == 9364);
 
     auto hardHardConservative = PlanPunch(tightHardObs, NatKind::SymHard, 0, 26000, 25100,
                                           PunchBudgetProfile::Conservative);

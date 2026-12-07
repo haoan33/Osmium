@@ -405,8 +405,26 @@ namespace osmium::natpunch
     
     
     inline uint16_t NatCandidatePort(const std::vector<StunObservation>& obs, uint16_t srflxPort,
-                                     uint32_t targetIp = 0, uint16_t preferredPort = 0)
+                                     uint32_t targetIp = 0, uint16_t preferredPort = 0,
+                                     bool pickFarthest = false)
     {
+        if (pickFarthest)
+        {
+            int bestDist = -1;
+            uint16_t farthest = 0;
+            for (const auto& o : obs)
+            {
+                if (o.mappedPort == 0 || o.mappedPort == srflxPort) continue;
+                if (targetIp != 0 && o.mappedIp != targetIp) continue;
+                const int d = std::abs(static_cast<int>(o.mappedPort) - static_cast<int>(srflxPort));
+                if (d > bestDist)
+                {
+                    bestDist = d;
+                    farthest = o.mappedPort;
+                }
+            }
+            if (farthest != 0) return farthest;
+        }
         if (preferredPort != 0 && preferredPort != srflxPort) return preferredPort;
         int bestSeq = -2;
         uint16_t port = 0;

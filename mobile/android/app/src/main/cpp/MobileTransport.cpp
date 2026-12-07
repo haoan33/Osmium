@@ -812,10 +812,13 @@ namespace osmium::mobile
         }
         if (wave0Sent > 0)
         {
-            waitStunReply(std::min<uint64_t>(NowMillis() + 450ULL, totalStunDeadline), 3, true);
+            waitStunReply(std::min<uint64_t>(NowMillis() + 550ULL, totalStunDeadline), 3, true);
         }
 
-        if (natObs.size() < 3 &&
+        const bool needCrossPortVerify =
+            hasDiversePortsSent() && !hasDiversePortsInObs() &&
+            natObs.size() >= 2 && natpunch::ClassifyNat(natObs).kind == natpunch::NatKind::SymEasy;
+        if ((natObs.size() < 3 || needCrossPortVerify) &&
             !(natObs.size() >= 2 && natpunch::ClassifyNat(natObs).kind == natpunch::NatKind::Cone) &&
             NowMillis() < totalStunDeadline)
         {
@@ -826,7 +829,10 @@ namespace osmium::mobile
                     [&](const natpunch::StunObservation& o) { return o.sendSeq == stunTargets[i].sendSeq; });
                 if (!answered) sendStunTo(i, 0);
             }
-            waitStunReply(totalStunDeadline, 4, true);
+            const uint64_t wave1End = needCrossPortVerify
+                                          ? std::min<uint64_t>(NowMillis() + 550ULL, totalStunDeadline)
+                                          : totalStunDeadline;
+            waitStunReply(wave1End, needCrossPortVerify ? natObs.size() + 1 : 4, true);
         }
 
         if (!natObs.empty())
@@ -971,8 +977,9 @@ namespace osmium::mobile
             emitSrflx(m_LocalNat.publicIp, primarySrflxPort);
 
             const std::string natType = natpunch::EncodeNatType(m_LocalNat);
-            const uint16_t natPort = natpunch::NatCandidatePort(natObs, primarySrflxPort,
-                                                                m_LocalNat.publicIp, m_LocalNat.basePort);
+            const bool wideSymHard = (m_LocalNat.kind == natpunch::NatKind::SymHard && m_LocalNat.portSpan > 4096);
+            const uint16_t natPort = natpunch::NatCandidatePort(natObs, primarySrflxPort, m_LocalNat.publicIp,
+                                                                wideSymHard ? 0 : m_LocalNat.basePort, wideSymHard);
             if (!natType.empty() && natPort != 0 &&
                 natpunch::ClassifyIPv4(m_LocalNat.publicIp) == natpunch::IPv4Class::Public)
             {
