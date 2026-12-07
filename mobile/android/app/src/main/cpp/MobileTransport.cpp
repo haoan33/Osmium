@@ -2122,7 +2122,7 @@ namespace osmium::mobile
                                         bestAvailableRank = std::min(bestAvailableRank, lanRank);
                                     if (IsTierAllowed(2) && hasTier2 && m_HasPublicV6)
                                         bestAvailableRank = std::min(bestAvailableRank, v6Rank);
-                                    if (IsTierAllowed(3) && (!peerPublicEps.empty() || !plan.eps.empty() || sweepBudget > 0))
+                                    if (IsTierAllowed(3) && (!peerPublicEps.empty() || !plan.peerPorts.empty() || sweepBudget > 0))
                                         bestAvailableRank = std::min(bestAvailableRank, v4Rank);
                                     const int32_t curRank = RankForTier(bestTier);
                                     const bool waitForLan =
