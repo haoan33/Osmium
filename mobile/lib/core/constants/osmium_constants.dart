@@ -5,9 +5,9 @@ class OsmiumConstants {
 
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
-  static const String protocolVersion = '1.3.0.0';
+  static const String protocolVersion = '1.5.0.0';
   static const String minimumSupportedVersion = '1.3.0.0';
-  static const String userAgent = 'Osmium-Mobile/1.3.0.0';
+  static const String userAgent = 'Osmium-Mobile/$protocolVersion';
 
   static bool isVersionSupported(String? raw) {
     if (raw == null) return false;
