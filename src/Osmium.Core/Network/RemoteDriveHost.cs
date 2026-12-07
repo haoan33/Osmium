@@ -30,7 +30,9 @@ internal sealed class RemoteDriveHost : IDisposable
     internal const byte OpFlushClose = 0x19;
 
     private const int HeaderSize = 9; // [op:1][reqId:4][status:4]
-    private const int MaxIoChunkBytes = 64 * 1024;
+    private const int MaxIoChunkBytes = 256 * 1024;
+    private const int ReadAheadBlocks = 3;
+    private const int MaxInFlightWrites = 3;
     private const int RpcTimeoutMs = 15000;
     private const long CacheTtlMs = 2000;
 
@@ -87,10 +89,21 @@ internal sealed class RemoteDriveHost : IDisposable
 
     private sealed class OpenHandle
     {
+        public readonly object IoLock = new();
         public required string Path;
         public bool IsDirectory;
         public RemoteMeta Meta;
         public volatile bool Written;
+
+        public readonly Dictionary<long, Task<(int Status, byte[] Data)>> ReadBlocks = new();
+        public long NextExpectedReadOffset = -1;
+
+        public byte[]? WriteBuf;
+        public ulong WriteBufOffset;
+        public int WriteBufLen;
+        public ulong NextExpectedWriteOffset;
+        public readonly Queue<Task<int>> InFlightWrites = new();
+        public int PendingWriteError;
     }
 
     private readonly record struct RemoteMeta(
@@ -416,7 +429,10 @@ internal sealed class RemoteDriveHost : IDisposable
         _ = _channel.SendRemoteDrivePacketAsync(pkt, CancellationToken.None);
     }
 
-    private (int Status, byte[] Payload) InvokeRpc(byte op, byte[] payload)
+    private (int Status, byte[] Payload) InvokeRpc(byte op, byte[] payload) =>
+        InvokeRpcAsync(op, payload).GetAwaiter().GetResult();
+
+    private async Task<(int Status, byte[] Payload)> InvokeRpcAsync(byte op, byte[] payload)
     {
         var ct = _sessionCts.Token;
         if (_disposed || ct.IsCancellationRequested)
@@ -439,15 +455,14 @@ internal sealed class RemoteDriveHost : IDisposable
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(RpcTimeoutMs);
 
-            bool sent = _channel.SendRemoteDrivePacketAsync(pkt, timeoutCts.Token)
-                .GetAwaiter().GetResult();
+            bool sent = await _channel.SendRemoteDrivePacketAsync(pkt, timeoutCts.Token).ConfigureAwait(false);
             if (!sent)
             {
                 _pendingRpcs.TryRemove(reqId, out _);
                 return (WinFspNative.STATUS_DEVICE_NOT_CONNECTED, Array.Empty<byte>());
             }
 
-            return tcs.Task.WaitAsync(timeoutCts.Token).GetAwaiter().GetResult();
+            return await tcs.Task.WaitAsync(timeoutCts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -792,6 +807,126 @@ internal sealed class RemoteDriveHost : IDisposable
         return WinFspNative.STATUS_SUCCESS;
     }
 
+    private void ClearReadBlocks(OpenHandle handle)
+    {
+        lock (handle.IoLock)
+        {
+            handle.ReadBlocks.Clear();
+            handle.NextExpectedReadOffset = -1;
+        }
+    }
+
+    private Task<(int Status, byte[] Data)> GetOrStartReadBlockLocked(OpenHandle handle, long blockIdx, byte[] pathBytes)
+    {
+        if (handle.ReadBlocks.TryGetValue(blockIdx, out var existing))
+            return existing;
+
+        ulong blockOffset = (ulong)blockIdx * (ulong)MaxIoChunkBytes;
+        byte[] req = new byte[12 + pathBytes.Length];
+        BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)blockOffset);
+        BinaryPrimitives.WriteUInt32LittleEndian(req.AsSpan(8, 4), (uint)MaxIoChunkBytes);
+        Buffer.BlockCopy(pathBytes, 0, req, 12, pathBytes.Length);
+
+        var task = InvokeRpcAsync(OpRead, req);
+        handle.ReadBlocks[blockIdx] = task;
+        return task;
+    }
+
+    private Task<int>? EnqueueStagingWriteLocked(OpenHandle handle)
+    {
+        if (handle.WriteBuf == null || handle.WriteBufLen <= 0) return null;
+
+        byte[] pathBytes = Encoding.UTF8.GetBytes(handle.Path);
+        int dataLen = handle.WriteBufLen;
+        ulong writeOffset = handle.WriteBufOffset;
+        byte[] req = new byte[11 + pathBytes.Length + dataLen];
+        BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)writeOffset);
+        req[8] = 0x00;
+        BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(9, 2), (ushort)pathBytes.Length);
+        Buffer.BlockCopy(pathBytes, 0, req, 11, pathBytes.Length);
+        Buffer.BlockCopy(handle.WriteBuf, 0, req, 11 + pathBytes.Length, dataLen);
+
+        handle.WriteBufLen = 0;
+        handle.NextExpectedWriteOffset = writeOffset + (ulong)dataLen;
+
+        Task<int> writeTask = SendWriteChunkAsync(handle, req);
+        handle.InFlightWrites.Enqueue(writeTask);
+        return handle.InFlightWrites.Count >= MaxInFlightWrites ? handle.InFlightWrites.Dequeue() : null;
+    }
+
+    private async Task<int> SendWriteChunkAsync(OpenHandle handle, byte[] req)
+    {
+        var (status, resp) = await InvokeRpcAsync(OpWrite, req).ConfigureAwait(false);
+        if (status != WinFspNative.STATUS_SUCCESS)
+        {
+            lock (handle.IoLock)
+            {
+                if (handle.PendingWriteError == 0) handle.PendingWriteError = status;
+            }
+            return status;
+        }
+
+        if (resp.Length >= 20)
+        {
+            long newSize = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(4, 8));
+            long mtime = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(12, 8));
+            lock (handle.IoLock)
+            {
+                if (newSize > handle.Meta.Size || mtime > handle.Meta.MtimeMs)
+                {
+                    handle.Meta = handle.Meta with
+                    {
+                        Size = Math.Max(handle.Meta.Size, newSize),
+                        MtimeMs = Math.Max(handle.Meta.MtimeMs, mtime)
+                    };
+                }
+            }
+        }
+        return WinFspNative.STATUS_SUCCESS;
+    }
+
+    private int FlushPendingWrites(OpenHandle handle)
+    {
+        int firstError = WinFspNative.STATUS_SUCCESS;
+        while (true)
+        {
+            Task<int>? nextTask = null;
+            lock (handle.IoLock)
+            {
+                if (handle.WriteBufLen > 0)
+                {
+                    nextTask = EnqueueStagingWriteLocked(handle);
+                }
+                if (nextTask == null && handle.InFlightWrites.Count > 0)
+                {
+                    nextTask = handle.InFlightWrites.Dequeue();
+                }
+                if (nextTask == null)
+                {
+                    if (firstError == WinFspNative.STATUS_SUCCESS && handle.PendingWriteError != 0)
+                    {
+                        firstError = handle.PendingWriteError;
+                    }
+                    handle.PendingWriteError = 0;
+                    break;
+                }
+            }
+
+            int st = nextTask.GetAwaiter().GetResult();
+            if (st != WinFspNative.STATUS_SUCCESS && firstError == WinFspNative.STATUS_SUCCESS)
+            {
+                firstError = st;
+            }
+        }
+
+        if (handle.Written)
+        {
+            InvalidatePath(handle.Path);
+            _statCache[handle.Path] = new CachedStat(handle.Meta, Environment.TickCount64);
+        }
+        return firstError;
+    }
+
     private int OnOverwrite(
         IntPtr fileSystem,
         IntPtr fileContext,
@@ -813,8 +948,11 @@ internal sealed class RemoteDriveHost : IDisposable
     {
         if (!_handles.TryGetValue((long)fileContext, out var handle)) return;
 
+        ClearReadBlocks(handle);
+
         if ((flags & WinFspNative.FspCleanupDelete) != 0 && !_readOnly)
         {
+            _ = FlushPendingWrites(handle);
             string targetPath = !string.IsNullOrEmpty(fileName) ? NormalizePath(fileName) : handle.Path;
             var (status, _) = InvokeRpc(OpDelete, Encoding.UTF8.GetBytes(targetPath));
             if (status == WinFspNative.STATUS_SUCCESS)
@@ -826,6 +964,7 @@ internal sealed class RemoteDriveHost : IDisposable
         }
         else if (handle.Written)
         {
+            _ = FlushPendingWrites(handle);
             handle.Written = false;
             SendFireAndForgetRpc(OpFlushClose, Encoding.UTF8.GetBytes(handle.Path));
         }
@@ -833,9 +972,14 @@ internal sealed class RemoteDriveHost : IDisposable
 
     private void OnClose(IntPtr fileSystem, IntPtr fileContext)
     {
-        if (_handles.TryRemove((long)fileContext, out var handle) && handle.Written)
+        if (_handles.TryRemove((long)fileContext, out var handle))
         {
-            SendFireAndForgetRpc(OpFlushClose, Encoding.UTF8.GetBytes(handle.Path));
+            ClearReadBlocks(handle);
+            if (handle.Written)
+            {
+                _ = FlushPendingWrites(handle);
+                SendFireAndForgetRpc(OpFlushClose, Encoding.UTF8.GetBytes(handle.Path));
+            }
         }
     }
 
@@ -853,19 +997,73 @@ internal sealed class RemoteDriveHost : IDisposable
         if (handle.IsDirectory) return WinFspNative.STATUS_FILE_IS_A_DIRECTORY;
         if (length == 0) return WinFspNative.STATUS_SUCCESS;
 
+        // Ensure any buffered writes on this handle are visible before reading.
+        bool hasPendingWrites;
+        lock (handle.IoLock)
+        {
+            hasPendingWrites = handle.WriteBufLen > 0 || handle.InFlightWrites.Count > 0;
+        }
+        if (hasPendingWrites)
+        {
+            int flushErr = FlushPendingWrites(handle);
+            if (flushErr != WinFspNative.STATUS_SUCCESS) return flushErr;
+            ClearReadBlocks(handle);
+        }
+
         byte[] pathBytes = Encoding.UTF8.GetBytes(handle.Path);
         uint totalRead = 0;
         ulong curOffset = offset;
+        bool isSequential;
+        lock (handle.IoLock)
+        {
+            isSequential = handle.NextExpectedReadOffset == (long)offset || offset == 0 || handle.ReadBlocks.Count > 1;
+        }
 
         while (totalRead < length)
         {
-            uint chunkLen = Math.Min((uint)MaxIoChunkBytes, length - totalRead);
-            byte[] req = new byte[12 + pathBytes.Length];
-            BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)curOffset);
-            BinaryPrimitives.WriteUInt32LittleEndian(req.AsSpan(8, 4), chunkLen);
-            Buffer.BlockCopy(pathBytes, 0, req, 12, pathBytes.Length);
+            long blockIdx = (long)(curOffset / (ulong)MaxIoChunkBytes);
+            int inBlockOff = (int)(curOffset % (ulong)MaxIoChunkBytes);
+            int want = (int)Math.Min((ulong)(MaxIoChunkBytes - inBlockOff), (ulong)(length - totalRead));
 
-            var (status, data) = InvokeRpc(OpRead, req);
+            Task<(int Status, byte[] Data)> blockTask;
+            lock (handle.IoLock)
+            {
+                blockTask = GetOrStartReadBlockLocked(handle, blockIdx, pathBytes);
+
+                // Prefetch next 256KB blocks in parallel when reading sequentially.
+                if (isSequential)
+                {
+                    long knownSize = handle.Meta.Size;
+                    for (int ahead = 1; ahead <= ReadAheadBlocks; ahead++)
+                    {
+                        long nextIdx = blockIdx + ahead;
+                        if (knownSize <= 0 || nextIdx * MaxIoChunkBytes < knownSize)
+                        {
+                            _ = GetOrStartReadBlockLocked(handle, nextIdx, pathBytes);
+                        }
+                    }
+                }
+
+                // Evict blocks behind current block to bound memory per open handle.
+                if (handle.ReadBlocks.Count > ReadAheadBlocks + 2)
+                {
+                    List<long>? toEvict = null;
+                    foreach (long k in handle.ReadBlocks.Keys)
+                    {
+                        if (k < blockIdx)
+                        {
+                            toEvict ??= new List<long>();
+                            toEvict.Add(k);
+                        }
+                    }
+                    if (toEvict != null)
+                    {
+                        foreach (long k in toEvict) handle.ReadBlocks.Remove(k);
+                    }
+                }
+            }
+
+            var (status, data) = blockTask.GetAwaiter().GetResult();
             if (status == WinFspNative.STATUS_END_OF_FILE)
             {
                 if (totalRead == 0) return WinFspNative.STATUS_END_OF_FILE;
@@ -873,21 +1071,27 @@ internal sealed class RemoteDriveHost : IDisposable
             }
             if (status != WinFspNative.STATUS_SUCCESS)
             {
+                lock (handle.IoLock) handle.ReadBlocks.Remove(blockIdx);
                 if (totalRead > 0) break;
                 return status;
             }
-            if (data.Length == 0)
+            if (inBlockOff >= data.Length)
             {
                 if (totalRead == 0) return WinFspNative.STATUS_END_OF_FILE;
                 break;
             }
 
-            int copyLen = (int)Math.Min((uint)data.Length, chunkLen);
-            Marshal.Copy(data, 0, IntPtr.Add(buffer, (int)totalRead), copyLen);
+            int copyLen = Math.Min(want, data.Length - inBlockOff);
+            Marshal.Copy(data, inBlockOff, IntPtr.Add(buffer, (int)totalRead), copyLen);
             totalRead += (uint)copyLen;
             curOffset += (ulong)copyLen;
 
-            if (copyLen < chunkLen) break;
+            if (data.Length < MaxIoChunkBytes) break;
+        }
+
+        lock (handle.IoLock)
+        {
+            handle.NextExpectedReadOffset = (long)(offset + totalRead);
         }
 
         pBytesTransferred = totalRead;
@@ -912,6 +1116,8 @@ internal sealed class RemoteDriveHost : IDisposable
             return WinFspNative.STATUS_INVALID_PARAMETER;
         if (handle.IsDirectory) return WinFspNative.STATUS_FILE_IS_A_DIRECTORY;
 
+        ClearReadBlocks(handle);
+
         uint effectiveLen = length;
         if (constrainedIo)
         {
@@ -930,52 +1136,130 @@ internal sealed class RemoteDriveHost : IDisposable
             return WinFspNative.STATUS_SUCCESS;
         }
 
-        byte[] pathBytes = Encoding.UTF8.GetBytes(handle.Path);
-        uint totalWritten = 0;
-        ulong curOffset = offset;
-        bool appendNext = writeToEndOfFile;
-
-        while (totalWritten < effectiveLen)
+        // Append-mode writes flush buffered writes first and run synchronously.
+        if (writeToEndOfFile)
         {
-            int chunkLen = (int)Math.Min((uint)MaxIoChunkBytes, effectiveLen - totalWritten);
-            // Layout: [offset:8][flags:1][pathLen:2][pathBytes][chunkData]
-            byte[] req = new byte[11 + pathBytes.Length + chunkLen];
-            BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)curOffset);
-            req[8] = appendNext ? (byte)0x02 : (byte)0x00;
-            BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(9, 2), (ushort)pathBytes.Length);
-            Buffer.BlockCopy(pathBytes, 0, req, 11, pathBytes.Length);
-            Marshal.Copy(IntPtr.Add(buffer, (int)totalWritten), req, 11 + pathBytes.Length, chunkLen);
+            int flushErr = FlushPendingWrites(handle);
+            if (flushErr != WinFspNative.STATUS_SUCCESS) return flushErr;
 
-            var (status, resp) = InvokeRpc(OpWrite, req);
-            if (status != WinFspNative.STATUS_SUCCESS)
+            byte[] pathBytes = Encoding.UTF8.GetBytes(handle.Path);
+            uint totalWritten = 0;
+            ulong curOffset = offset;
+            bool appendNext = true;
+
+            while (totalWritten < effectiveLen)
             {
-                if (totalWritten > 0) break;
-                return status;
+                int chunkLen = (int)Math.Min((uint)MaxIoChunkBytes, effectiveLen - totalWritten);
+                byte[] req = new byte[11 + pathBytes.Length + chunkLen];
+                BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)curOffset);
+                req[8] = appendNext ? (byte)0x02 : (byte)0x00;
+                BinaryPrimitives.WriteUInt16LittleEndian(req.AsSpan(9, 2), (ushort)pathBytes.Length);
+                Buffer.BlockCopy(pathBytes, 0, req, 11, pathBytes.Length);
+                Marshal.Copy(IntPtr.Add(buffer, (int)totalWritten), req, 11 + pathBytes.Length, chunkLen);
+
+                var (status, resp) = InvokeRpc(OpWrite, req);
+                if (status != WinFspNative.STATUS_SUCCESS)
+                {
+                    if (totalWritten > 0) break;
+                    return status;
+                }
+
+                uint written = (uint)chunkLen;
+                long newSize = Math.Max(handle.Meta.Size, (long)curOffset + chunkLen);
+                long mtime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (resp.Length >= 20)
+                {
+                    written = BinaryPrimitives.ReadUInt32LittleEndian(resp.AsSpan(0, 4));
+                    newSize = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(4, 8));
+                    mtime = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(12, 8));
+                }
+
+                totalWritten += written;
+                curOffset = appendNext ? (ulong)Math.Max(0L, newSize) : curOffset + written;
+                appendNext = false;
+
+                handle.Meta = handle.Meta with { Size = newSize, MtimeMs = mtime };
+                handle.Written = true;
+
+                if (written < (uint)chunkLen) break;
             }
 
-            uint written = (uint)chunkLen;
-            long newSize = Math.Max(handle.Meta.Size, (long)curOffset + chunkLen);
-            long mtime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (resp.Length >= 20)
-            {
-                written = BinaryPrimitives.ReadUInt32LittleEndian(resp.AsSpan(0, 4));
-                newSize = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(4, 8));
-                mtime = BinaryPrimitives.ReadInt64LittleEndian(resp.AsSpan(12, 8));
-            }
-
-            totalWritten += written;
-            curOffset = appendNext ? (ulong)Math.Max(0L, newSize) : curOffset + written;
-            appendNext = false;
-
-            handle.Meta = handle.Meta with { Size = newSize, MtimeMs = mtime };
-            handle.Written = true;
-
-            if (written < (uint)chunkLen) break;
+            InvalidatePath(handle.Path);
+            _statCache[handle.Path] = new CachedStat(handle.Meta, Environment.TickCount64);
+            pBytesTransferred = totalWritten;
+            fileInfo = BuildFileInfo(handle.Path, handle.Meta);
+            return WinFspNative.STATUS_SUCCESS;
         }
 
-        InvalidatePath(handle.Path);
+        // Explicit-offset writes: coalesce into 256KB blocks and pipeline up to MaxInFlightWrites RPCs.
+        uint copied = 0;
+        ulong writeOff = offset;
+        while (copied < effectiveLen)
+        {
+            Task<int>? waitTask = null;
+            int priorErr = WinFspNative.STATUS_SUCCESS;
+            bool needSeekFlush = false;
+
+            lock (handle.IoLock)
+            {
+                if (handle.PendingWriteError != 0)
+                {
+                    priorErr = handle.PendingWriteError;
+                    handle.PendingWriteError = 0;
+                }
+                else if ((handle.WriteBufLen > 0 && writeOff != handle.WriteBufOffset + (ulong)handle.WriteBufLen) ||
+                         (handle.WriteBufLen == 0 && handle.InFlightWrites.Count > 0 && writeOff != handle.NextExpectedWriteOffset))
+                {
+                    needSeekFlush = true;
+                }
+                else
+                {
+                    handle.WriteBuf ??= new byte[MaxIoChunkBytes];
+                    if (handle.WriteBufLen == 0)
+                    {
+                        handle.WriteBufOffset = writeOff;
+                    }
+
+                    int take = (int)Math.Min((uint)(MaxIoChunkBytes - handle.WriteBufLen), effectiveLen - copied);
+                    Marshal.Copy(IntPtr.Add(buffer, (int)copied), handle.WriteBuf, handle.WriteBufLen, take);
+                    handle.WriteBufLen += take;
+                    copied += (uint)take;
+                    writeOff += (ulong)take;
+
+                    if (handle.WriteBufLen >= MaxIoChunkBytes)
+                    {
+                        waitTask = EnqueueStagingWriteLocked(handle);
+                    }
+                }
+            }
+
+            if (priorErr != WinFspNative.STATUS_SUCCESS) return priorErr;
+            if (needSeekFlush)
+            {
+                int st = FlushPendingWrites(handle);
+                if (st != WinFspNative.STATUS_SUCCESS) return st;
+                continue;
+            }
+            if (waitTask != null)
+            {
+                int st = waitTask.GetAwaiter().GetResult();
+                if (st != WinFspNative.STATUS_SUCCESS) return st;
+            }
+        }
+
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long endPos = (long)(offset + effectiveLen);
+        lock (handle.IoLock)
+        {
+            handle.Meta = handle.Meta with
+            {
+                Size = Math.Max(handle.Meta.Size, endPos),
+                MtimeMs = nowMs
+            };
+        }
+        handle.Written = true;
         _statCache[handle.Path] = new CachedStat(handle.Meta, Environment.TickCount64);
-        pBytesTransferred = totalWritten;
+        pBytesTransferred = effectiveLen;
         fileInfo = BuildFileInfo(handle.Path, handle.Meta);
         return WinFspNative.STATUS_SUCCESS;
     }
@@ -987,6 +1271,7 @@ internal sealed class RemoteDriveHost : IDisposable
         if (!_handles.TryGetValue((long)fileContext, out var handle))
             return WinFspNative.STATUS_SUCCESS;
 
+        int flushStatus = FlushPendingWrites(handle);
         if (handle.Written)
         {
             handle.Written = false;
@@ -994,7 +1279,7 @@ internal sealed class RemoteDriveHost : IDisposable
         }
 
         fileInfo = BuildFileInfo(handle.Path, handle.Meta);
-        return WinFspNative.STATUS_SUCCESS;
+        return flushStatus;
     }
 
     private int OnGetFileInfo(IntPtr fileSystem, IntPtr fileContext, out WinFspNative.FspFileInfo fileInfo)
@@ -1057,6 +1342,10 @@ internal sealed class RemoteDriveHost : IDisposable
     private int SetFileSizeInternal(OpenHandle handle, ulong newSize, out WinFspNative.FspFileInfo fileInfo)
     {
         fileInfo = default;
+        ClearReadBlocks(handle);
+        int flushErr = FlushPendingWrites(handle);
+        if (flushErr != WinFspNative.STATUS_SUCCESS) return flushErr;
+
         byte[] pathBytes = Encoding.UTF8.GetBytes(handle.Path);
         byte[] req = new byte[8 + pathBytes.Length];
         BinaryPrimitives.WriteInt64LittleEndian(req.AsSpan(0, 8), (long)newSize);
@@ -1114,6 +1403,12 @@ internal sealed class RemoteDriveHost : IDisposable
             return WinFspNative.STATUS_OBJECT_NAME_INVALID;
         if (string.Equals(oldRel, newRel, StringComparison.Ordinal))
             return WinFspNative.STATUS_SUCCESS;
+
+        if (_handles.TryGetValue((long)fileContext, out var existingHandle))
+        {
+            ClearReadBlocks(existingHandle);
+            _ = FlushPendingWrites(existingHandle);
+        }
 
         byte[] oldBytes = Encoding.UTF8.GetBytes(oldRel);
         byte[] newBytes = Encoding.UTF8.GetBytes(newRel);

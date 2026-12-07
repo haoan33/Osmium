@@ -69,8 +69,12 @@ public sealed class AuxTransferChannel : IDisposable
     private const byte KindTransferChunk = 12;
     private const byte KindTransferAck = 13;
     private const byte KindTransferCancel = 14;
+    private const byte KindRemoteDriveFast = 20;
 
     private const int ChunkPayloadSize = 1160;
+    private const int FastRemoteDriveHeaderSize = 13;
+    // 4 (AppPacketHeader) + 13 (Fast header) + 1136 = 1153 <= 1156 (KCP MSS = 1180 - 24).
+    private const int FastRemoteDriveFragPayload = 1136;
     // ~300 KB in flight so WAN throughput is not capped by RTT (64 chunks ≈ 9 Mbps at 40 ms).
     private const int WindowSize = 256;
     private const int WorkspaceWindowSize = 1024;
@@ -83,7 +87,7 @@ public sealed class AuxTransferChannel : IDisposable
     private const int ChunkRetransmitMs = 130;
     private const int IdleTimeoutMs = 18000;
     internal const int MaxPortPacketBytes = 16 * 1024 + 5;
-    internal const int MaxRemoteDrivePacketBytes = 256 * 1024;
+    internal const int MaxRemoteDrivePacketBytes = 512 * 1024;
     public static string ReceivedFilesDirectory
     {
         get
@@ -99,6 +103,7 @@ public sealed class AuxTransferChannel : IDisposable
     private static readonly uint[] Crc32Table = BuildCrc32Table();
 
     private readonly bool _isController;
+    private readonly bool _reliableUnderlyingTransport;
     private readonly string _stagingSubDir;
     private readonly Func<byte[], int, bool> _sendRaw;
     private readonly LoggingService? _log;
@@ -122,6 +127,19 @@ public sealed class AuxTransferChannel : IDisposable
 
     private readonly ConcurrentDictionary<uint, (long TotalChunks, long CompletedAtMs)> _recentlyCompletedIncoming =
         new();
+
+    private readonly object _fastSendLock = new();
+    private readonly object _fastRecvLock = new();
+    private readonly Dictionary<uint, FastRemoteDriveAssembly> _fastRemoteDriveIncoming = new();
+
+    private sealed class FastRemoteDriveAssembly
+    {
+        public required byte[] Buffer;
+        public required bool[] Received;
+        public int FragCount;
+        public int ReceivedCount;
+        public long LastActivityMs;
+    }
 
     private readonly object _laneLock = new();
     private uint _activeClipboardOutId;
@@ -175,6 +193,7 @@ public sealed class AuxTransferChannel : IDisposable
         bool reliableUnderlyingTransport = false)
     {
         _isController = isController;
+        _reliableUnderlyingTransport = reliableUnderlyingTransport;
         _stagingSubDir = isController ? "ClientIn" : "HostIn";
         _sendRaw = sendRaw;
         _log = log;
@@ -289,8 +308,134 @@ public sealed class AuxTransferChannel : IDisposable
         if (_disposed || cancellationToken.IsCancellationRequested || packet.Length is < 9 or > MaxRemoteDrivePacketBytes)
             return Task.FromResult(false);
 
+        if (_reliableUnderlyingTransport)
+        {
+            return Task.FromResult(SendRemoteDriveFast(packet, cancellationToken));
+        }
+
         return SendTrackedStreamAsync(AuxTransferType.RemoteDrive, new MemoryStream(packet, writable: false),
             packet.Length, cancellationToken);
+    }
+
+    private bool SendRemoteDriveFast(byte[] packet, CancellationToken cancellationToken)
+    {
+        uint msgId = AllocateTransferId();
+        int totalLen = packet.Length;
+        int fragCount = (totalLen + FastRemoteDriveFragPayload - 1) / FastRemoteDriveFragPayload;
+        byte[] frame = new byte[FastRemoteDriveHeaderSize + FastRemoteDriveFragPayload];
+
+        lock (_fastSendLock)
+        {
+            for (int i = 0; i < fragCount; i++)
+            {
+                if (_disposed || cancellationToken.IsCancellationRequested) return false;
+                int start = i * FastRemoteDriveFragPayload;
+                int sliceLen = Math.Min(FastRemoteDriveFragPayload, totalLen - start);
+                frame[0] = KindRemoteDriveFast;
+                BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(1, 4), msgId);
+                BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(5, 2), (ushort)i);
+                BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(7, 2), (ushort)fragCount);
+                BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(9, 4), (uint)totalLen);
+                Buffer.BlockCopy(packet, start, frame, FastRemoteDriveHeaderSize, sliceLen);
+                if (!SafeSendRaw(frame, FastRemoteDriveHeaderSize + sliceLen)) return false;
+            }
+        }
+        return true;
+    }
+
+    private void HandleFastRemoteDrivePacket(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < FastRemoteDriveHeaderSize) return;
+        uint msgId = BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(1, 4));
+        int fragIndex = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(5, 2));
+        int fragCount = BinaryPrimitives.ReadUInt16LittleEndian(data.Slice(7, 2));
+        int totalLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.Slice(9, 4));
+        int payloadLen = data.Length - FastRemoteDriveHeaderSize;
+
+        if (fragCount <= 0 || fragCount > 1024 || fragIndex >= fragCount ||
+            totalLen < 9 || totalLen > MaxRemoteDrivePacketBytes)
+            return;
+
+        int offset = fragIndex * FastRemoteDriveFragPayload;
+        int expectedLen = Math.Min(FastRemoteDriveFragPayload, totalLen - offset);
+        if (payloadLen != expectedLen) return;
+
+        byte[]? completed = null;
+        if (fragCount == 1)
+        {
+            completed = data.Slice(FastRemoteDriveHeaderSize).ToArray();
+        }
+        else
+        {
+            long now = Environment.TickCount64;
+            lock (_fastRecvLock)
+            {
+                if (!_fastRemoteDriveIncoming.TryGetValue(msgId, out var asm))
+                {
+                    if (_fastRemoteDriveIncoming.Count >= 128)
+                    {
+                        PruneFastRemoteDriveLocked(now);
+                        if (_fastRemoteDriveIncoming.Count >= 128) return;
+                    }
+                    asm = new FastRemoteDriveAssembly
+                    {
+                        Buffer = new byte[totalLen],
+                        Received = new bool[fragCount],
+                        FragCount = fragCount,
+                        LastActivityMs = now
+                    };
+                    _fastRemoteDriveIncoming[msgId] = asm;
+                }
+                else if (asm.Buffer.Length != totalLen || asm.FragCount != fragCount)
+                {
+                    return;
+                }
+
+                asm.LastActivityMs = now;
+                if (!asm.Received[fragIndex])
+                {
+                    data.Slice(FastRemoteDriveHeaderSize).CopyTo(asm.Buffer.AsSpan(offset, payloadLen));
+                    asm.Received[fragIndex] = true;
+                    asm.ReceivedCount++;
+                }
+
+                if (asm.ReceivedCount >= asm.FragCount)
+                {
+                    _fastRemoteDriveIncoming.Remove(msgId);
+                    completed = asm.Buffer;
+                }
+            }
+        }
+
+        if (completed != null)
+        {
+            try
+            {
+                RemoteDrivePacketReceived?.Invoke(completed);
+            }
+            catch (Exception ex)
+            {
+                _log?.Warn($"RemoteDrive fast packet callback error: {ex.Message}");
+            }
+        }
+    }
+
+    private void PruneFastRemoteDriveLocked(long now)
+    {
+        if (_fastRemoteDriveIncoming.Count == 0) return;
+        List<uint>? stale = null;
+        foreach (var kv in _fastRemoteDriveIncoming)
+        {
+            if (now - kv.Value.LastActivityMs >= 15000)
+            {
+                stale ??= new List<uint>();
+                stale.Add(kv.Key);
+            }
+        }
+        if (stale != null)
+        {
+            foreach (uint id in stale) _fastRemoteDriveIncoming.Remove(id);
+        }
     }
 
     private Task<bool> SendSmallPacketAsync(AuxTransferType type, byte[] packet, CancellationToken cancellationToken)
@@ -446,6 +591,9 @@ public sealed class AuxTransferChannel : IDisposable
                 break;
             case KindTransferCancel:
                 HandleTransferCancelPacket(data);
+                break;
+            case KindRemoteDriveFast:
+                HandleFastRemoteDrivePacket(data);
                 break;
         }
     }
@@ -705,6 +853,14 @@ public sealed class AuxTransferChannel : IDisposable
                 if (now - kv.Value.CompletedAtMs > 30000)
                 {
                     _recentlyCompletedIncoming.TryRemove(kv.Key, out _);
+                }
+            }
+
+            if (_fastRemoteDriveIncoming.Count > 0)
+            {
+                lock (_fastRecvLock)
+                {
+                    PruneFastRemoteDriveLocked(now);
                 }
             }
 

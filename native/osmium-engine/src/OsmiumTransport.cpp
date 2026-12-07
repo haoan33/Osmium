@@ -422,7 +422,7 @@ namespace osmium
         auto configureUdpSock = [](SOCKET s)
         {
             int rcvBuf = 4 * 1024 * 1024;
-            int sndBuf = 512 * 1024;
+            int sndBuf = 2 * 1024 * 1024;
             setsockopt(s, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
             setsockopt(s, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sndBuf), sizeof(sndBuf));
             BOOL newBehavior = FALSE;
@@ -2304,7 +2304,7 @@ namespace osmium
             m_Sock6 = INVALID_SOCKET;
             m_Sock4 = bestSock;
             int rcvBuf = 4 * 1024 * 1024;
-            int sndBuf = 512 * 1024;
+            int sndBuf = 2 * 1024 * 1024;
             setsockopt(bestSock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
             setsockopt(bestSock, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char*>(&sndBuf), sizeof(sndBuf));
             sockaddr_in la{};
@@ -3096,9 +3096,9 @@ namespace osmium
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
                 m_KcpAux->SetMtu(proto::kKcpMtu);
-                m_KcpAux->SetNoDelay(1, kcpInterval, 2, 0);
-                m_KcpAux->SetMinRto(kcpMinRto + 10);
-                m_KcpAux->SetWndSize(kcpWnd, std::min(1024, kcpWnd * 2));
+                m_KcpAux->SetNoDelay(1, std::min(kcpInterval, 5), 2, 0);
+                m_KcpAux->SetMinRto(std::min(kcpMinRto + 10, 30));
+                m_KcpAux->SetWndSize(std::max(kcpWnd, 512), 1024);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -3192,11 +3192,11 @@ namespace osmium
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 24U);
+                    m_KcpAux->Update(nowMs, auxSegs, 128U);
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
-                    uint32_t nextMs = nowMs + 15U;
+                    uint32_t nextMs = nowMs + 10U;
                     if (m_KcpCtrl)
                     {
                         const uint32_t cNext = m_KcpCtrl->Check(nowMs);
@@ -3208,7 +3208,7 @@ namespace osmium
                         if (static_cast<int32_t>(aNext - nextMs) < 0) nextMs = aNext;
                     }
                     const int32_t diff = static_cast<int32_t>(nextMs - nowMs);
-                    const uint32_t sleepMs = static_cast<uint32_t>(std::clamp<int32_t>(diff, 2, 20));
+                    const uint32_t sleepMs = static_cast<uint32_t>(std::clamp<int32_t>(diff, 1, 10));
                     m_KcpPumpCv.wait_for(kl, std::chrono::milliseconds(sleepMs));
                 }
             }
@@ -3261,7 +3261,7 @@ namespace osmium
                         msg.clear();
                     }
                 }
-                sess->Flush(nowMs, ackSegs, (conv == proto::kKcpConvAux) ? 24U : 0U);
+                sess->Flush(nowMs, ackSegs, (conv == proto::kKcpConvAux) ? 128U : 0U);
             }
             if (!m_KcpDeliveredQueue.empty())
             {
@@ -3312,7 +3312,7 @@ namespace osmium
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 24U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 128U : 0U);
                             sent = true;
                         }
                     }

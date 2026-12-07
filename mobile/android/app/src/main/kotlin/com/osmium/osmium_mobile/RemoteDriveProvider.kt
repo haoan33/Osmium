@@ -109,7 +109,7 @@ class RemoteDriveProvider(private val context: Context) {
         }
     }
 
-    private val ioExecutor = Executors.newFixedThreadPool(4)
+    private val ioExecutor = Executors.newFixedThreadPool(6)
     private val pathCache = ConcurrentHashMap<String, DocMeta>()
     private val openLock = Any()
     private val openChannels = LinkedHashMap<String, OpenChannel>(16, 0.75f, true)
@@ -314,7 +314,7 @@ class RemoteDriveProvider(private val context: Context) {
         if (payload.size < 12) return buildResponse(OP_READ, reqId, STATUS_INVALID_PARAMETER, ByteArray(0))
         val bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         val offset = bb.long
-        val length = bb.int.coerceIn(0, 64 * 1024)
+        val length = bb.int.coerceIn(0, 256 * 1024)
         val rel = normalizeRelPath(String(payload, 12, payload.size - 12, Charsets.UTF_8))
 
         val meta = resolveMeta(treeUri, rootDocId, rel)

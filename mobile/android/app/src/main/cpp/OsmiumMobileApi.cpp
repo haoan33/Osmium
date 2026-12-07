@@ -259,7 +259,7 @@ namespace
         void PushEvent(int32_t type, int32_t flags, const uint8_t* data, size_t len)
         {
             std::lock_guard<std::mutex> lock(eventMutex);
-            if (eventQueue.size() > 256)
+            if (eventQueue.size() > 8192)
             {
                 eventQueue.pop_front();
             }

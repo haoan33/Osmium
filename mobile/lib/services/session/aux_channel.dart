@@ -105,13 +105,30 @@ class _IncomingTransfer {
   final BytesBuilder assembled = BytesBuilder(copy: false);
 }
 
+class _FastRemoteDriveAssembly {
+  _FastRemoteDriveAssembly({
+    required this.totalLen,
+    required this.fragCount,
+    required this.lastActivityMs,
+  }) : buffer = Uint8List(totalLen),
+       received = List<bool>.filled(fragCount, false);
+
+  final int totalLen;
+  final int fragCount;
+  final Uint8List buffer;
+  final List<bool> received;
+  int receivedCount = 0;
+  int lastActivityMs;
+}
+
 class AuxTransferChannel {
   AuxTransferChannel({
     required bool Function(Uint8List data) sendRaw,
     bool reliableUnderlyingTransport = false,
-  }) : _startRetransmitMs = reliableUnderlyingTransport ? 600 : 200,
+  }) : _reliableUnderlyingTransport = reliableUnderlyingTransport,
+       _startRetransmitMs = reliableUnderlyingTransport ? 600 : 200,
        _chunkRetransmitMs = reliableUnderlyingTransport ? 600 : 140,
-       _maxBurst = reliableUnderlyingTransport ? 32 : 24 {
+       _maxBurst = reliableUnderlyingTransport ? 64 : 32 {
     _sendRaw = sendRaw;
     _pumpTimer = Timer.periodic(
       const Duration(milliseconds: 10),
@@ -126,13 +143,19 @@ class AuxTransferChannel {
   static const int _kindTransferChunk = 12;
   static const int _kindTransferAck = 13;
   static const int _kindTransferCancel = 14;
+  static const int _kindRemoteDriveFast = 20;
 
   static const int _chunkSize = 1160;
+  static const int _fastHeaderSize = 13;
+  // 4 (AppPacketHeader) + 13 (fast header) + 1136 = 1153 <= 1156 (KCP MSS = 1180 - 24).
+  static const int _fastFragPayload = 1136;
+  static const int _maxRemoteDriveBytes = 512 * 1024;
   static const int _windowSize = 128;
 
   static final List<int> _crc32Table = _buildCrc32Table();
 
   late final bool Function(Uint8List data) _sendRaw;
+  final bool _reliableUnderlyingTransport;
   final int _startRetransmitMs;
   final int _chunkRetransmitMs;
   final int _maxBurst;
@@ -143,6 +166,7 @@ class AuxTransferChannel {
 
   final Map<int, _OutgoingTransfer> _outgoing = {};
   final Map<int, _IncomingTransfer> _incoming = {};
+  final Map<int, _FastRemoteDriveAssembly> _fastIncoming = {};
 
   final _clipboardTextCtrl = StreamController<String>.broadcast();
   final _filesReceivedCtrl = StreamController<List<String>>.broadcast();
@@ -182,8 +206,101 @@ class AuxTransferChannel {
   }
 
   void sendRemoteDrivePacket(Uint8List packet) {
-    if (_disposed || packet.length < 9) return;
+    if (_disposed ||
+        packet.length < 9 ||
+        packet.length > _maxRemoteDriveBytes) {
+      return;
+    }
+    if (_reliableUnderlyingTransport) {
+      _sendRemoteDriveFast(packet);
+      return;
+    }
     _startOutgoing(AuxTransferType.remoteDrive, packet, 1, '');
+  }
+
+  void _sendRemoteDriveFast(Uint8List packet) {
+    final msgId = _nextId;
+    _nextId += 2;
+    final totalLen = packet.length;
+    final fragCount = (totalLen + _fastFragPayload - 1) ~/ _fastFragPayload;
+    for (var i = 0; i < fragCount; i++) {
+      final start = i * _fastFragPayload;
+      final end = (start + _fastFragPayload).clamp(0, totalLen);
+      final sliceLen = end - start;
+      final frame = Uint8List(_fastHeaderSize + sliceLen);
+      final bd = ByteData.sublistView(frame);
+      bd.setUint8(0, _kindRemoteDriveFast);
+      bd.setUint32(1, msgId, Endian.little);
+      bd.setUint16(5, i, Endian.little);
+      bd.setUint16(7, fragCount, Endian.little);
+      bd.setUint32(9, totalLen, Endian.little);
+      frame.setRange(_fastHeaderSize, _fastHeaderSize + sliceLen, packet, start);
+      if (!_sendRaw(frame)) return;
+    }
+  }
+
+  void _handleRemoteDriveFast(Uint8List data) {
+    if (data.length < _fastHeaderSize) return;
+    final bd = ByteData.sublistView(data);
+    final msgId = bd.getUint32(1, Endian.little);
+    final fragIndex = bd.getUint16(5, Endian.little);
+    final fragCount = bd.getUint16(7, Endian.little);
+    final totalLen = bd.getUint32(9, Endian.little);
+    final payloadLen = data.length - _fastHeaderSize;
+
+    if (fragCount == 0 ||
+        fragCount > 1024 ||
+        fragIndex >= fragCount ||
+        totalLen < 9 ||
+        totalLen > _maxRemoteDriveBytes) {
+      return;
+    }
+
+    final offset = fragIndex * _fastFragPayload;
+    final expectedLen = (totalLen - offset).clamp(0, _fastFragPayload);
+    if (payloadLen != expectedLen) return;
+
+    if (fragCount == 1) {
+      final msg = Uint8List.fromList(
+        Uint8List.sublistView(data, _fastHeaderSize),
+      );
+      _remoteDriveCtrl.add(msg);
+      return;
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var asm = _fastIncoming[msgId];
+    if (asm == null) {
+      if (_fastIncoming.length >= 128) {
+        _fastIncoming.removeWhere((_, v) => now - v.lastActivityMs >= 15000);
+        if (_fastIncoming.length >= 128) return;
+      }
+      asm = _FastRemoteDriveAssembly(
+        totalLen: totalLen,
+        fragCount: fragCount,
+        lastActivityMs: now,
+      );
+      _fastIncoming[msgId] = asm;
+    } else if (asm.totalLen != totalLen || asm.fragCount != fragCount) {
+      return;
+    }
+
+    asm.lastActivityMs = now;
+    if (!asm.received[fragIndex]) {
+      asm.buffer.setRange(
+        offset,
+        offset + payloadLen,
+        data,
+        _fastHeaderSize,
+      );
+      asm.received[fragIndex] = true;
+      asm.receivedCount++;
+    }
+
+    if (asm.receivedCount >= asm.fragCount) {
+      _fastIncoming.remove(msgId);
+      _remoteDriveCtrl.add(asm.buffer);
+    }
   }
 
   Future<void> sendFile(File file) async {
@@ -279,6 +396,9 @@ class AuxTransferChannel {
           _outgoing.remove(id);
           _incoming.remove(id);
         }
+        break;
+      case _kindRemoteDriveFast:
+        _handleRemoteDriveFast(data);
         break;
     }
   }
@@ -428,20 +548,23 @@ class AuxTransferChannel {
           ),
         );
       }
-    } else if (tr.type == AuxTransferType.fileBatch) {
-      _progressCtrl.add(
-        AuxTransferProgressEvent(
-          isOutgoing: true,
-          type: tr.type,
-          summaryName: tr.summaryName,
-          transferredBytes: (tr.baseSeq * _chunkSize).clamp(
-            0,
-            tr.payload.length,
+    } else {
+      if (tr.type == AuxTransferType.fileBatch) {
+        _progressCtrl.add(
+          AuxTransferProgressEvent(
+            isOutgoing: true,
+            type: tr.type,
+            summaryName: tr.summaryName,
+            transferredBytes: (tr.baseSeq * _chunkSize).clamp(
+              0,
+              tr.payload.length,
+            ),
+            totalBytes: tr.payload.length,
+            completed: false,
           ),
-          totalBytes: tr.payload.length,
-          completed: false,
-        ),
-      );
+        );
+      }
+      _pump();
     }
   }
 
@@ -564,6 +687,10 @@ class AuxTransferChannel {
         inc.lastAckSentMs = now;
       }
     }
+
+    if (_fastIncoming.isNotEmpty) {
+      _fastIncoming.removeWhere((_, v) => now - v.lastActivityMs >= 15000);
+    }
   }
 
   void _sendTransferStart(_OutgoingTransfer tr) {
@@ -657,6 +784,7 @@ class AuxTransferChannel {
     _pumpTimer?.cancel();
     _outgoing.clear();
     _incoming.clear();
+    _fastIncoming.clear();
     _clipboardTextCtrl.close();
     _filesReceivedCtrl.close();
     _desktopWallpaperCtrl.close();

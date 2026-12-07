@@ -1917,111 +1917,8 @@ class RemoteSessionController extends ChangeNotifier {
       }
     });
 
-    // Poll native events every 16ms
-    _eventPollTimer?.cancel();
-    _eventPollTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
-      final sess = _sessionHandle;
-      if (sess == null) return;
-      for (var i = 0; i < 32; i++) {
-        final ev = engine.pollEvent(sess);
-        if (ev == null) break;
-        switch (ev.type) {
-          case 1: // FirstFrameRendered
-            if (!_hasReceivedFirstFrame) {
-              _hasReceivedFirstFrame = true;
-              _confirmSessionAfterFirstFrame();
-              _requestTextFocus();
-              notifyListeners();
-            }
-            break;
-          case 2: // HostStatusJson
-            try {
-              final map =
-                  jsonDecode(utf8.decode(ev.payload)) as Map<String, dynamic>;
-              final next = HostSessionStatusDto.fromJson(map);
-              final prev = _hostStatus;
-              final actionChanged = next.lastAction.isNotEmpty &&
-                  ((next.lastActionSeq > 0 &&
-                          next.lastActionSeq != prev.lastActionSeq) ||
-                      next.lastAction != prev.lastAction);
-              final sizeChanged =
-                  next.streamWidth != prev.streamWidth ||
-                  next.streamHeight != prev.streamHeight;
-              _hostStatus = next;
-              _virtualSpeaker = next.virtualSpeakerActive;
-              if (next.requiresSecureDesktopInput && _pointerCaptureActive) {
-                unawaited(togglePointerCapture());
-              }
-              if (actionChanged) {
-                if (next.lastAction == 'VIRTUAL_SPEAKER_ROUTE_FAILED') {
-                  _emitToast('被控端静音切换失败，请重试');
-                } else if (next.lastAction == 'VIRTUAL_AUDIO_ATTACH_FAILED') {
-                  _emitToast('被控端虚拟音频设备挂载失败，请重试');
-                } else if (next.lastAction == 'AUDIO_DRIVER_UNAVAILABLE') {
-                  _emitToast('被控端虚拟音频驱动未就绪，无法启用');
-                } else if (next.lastAction == 'CLIENT_RES_VDD_UNAVAILABLE') {
-                  _emitToast('被控端不支持该分辨率且虚拟屏驱动未就绪，已保持原分辨率');
-                }
-              }
-              _restoreProfile();
-              if (sizeChanged &&
-                  next.streamWidth > 0 &&
-                  next.streamHeight > 0) {
-                platformBridge.resizeSurface(
-                  width: next.streamWidth,
-                  height: next.streamHeight,
-                );
-              }
-              notifyListeners();
-            } catch (_) {}
-            break;
-          case 3: // AuxData
-            _auxChannel?.handleIncomingPacket(ev.payload);
-            break;
-          case 6: // HostTextFocus
-            final next = HostTextFocus.fromBytes(ev.payload);
-            if (next == null) break;
-            _textFocusAnswered = true;
-            if (next != _textFocus) {
-              _textFocus = next;
-              notifyListeners();
-            }
-            break;
-          case 4: // SessionEnded
-            final reason = utf8.decode(ev.payload, allowMalformed: true);
-            _handleRemoteEnded(reason.isNotEmpty ? reason : '连接已断开');
-            break;
-          case 5: // RelayOutgoingPacket
-            final ws = _relayWs;
-            if (ws != null &&
-                ws.readyState == WebSocket.open &&
-                ev.payload.isNotEmpty) {
-              final framed = Uint8List(2 + ev.payload.length);
-              ByteData.sublistView(framed)
-                  .setUint16(0, ev.payload.length, Endian.little);
-              framed.setAll(2, ev.payload);
-              try {
-                ws.add(framed);
-              } catch (_) {}
-            }
-            break;
-          case 7: // RequestSurfaceRebind (native watchdog detected stale/missing surface)
-            unawaited(_rebindSurfaceForRecovery());
-            break;
-          case 8: // HostCursorShape
-            if (ev.flags != _remoteCursorShape) {
-              _remoteCursorShape = ev.flags;
-              notifyListeners();
-            }
-            break;
-          case 9: // HostGamepadRumble
-            if (!_viewOnly && ev.payload.length == 2) {
-              unawaited(platformBridge.setGamepadRumble(ev.payload[0], ev.payload[1]));
-            }
-            break;
-        }
-      }
-    });
+    // Poll native events (16ms normally, 2ms while RemoteDrive is mounted for high throughput)
+    _restartEventPollTimer();
 
     // Poll stats every 300ms
     _statsTimer?.cancel();
@@ -2937,18 +2834,21 @@ class RemoteSessionController extends ChangeNotifier {
       pkt[0] = _rdOpMountRequest;
       pkt.setAll(9, metaJson);
       _auxChannel!.sendRemoteDrivePacket(pkt);
+      _restartEventPollTimer();
 
       _remoteDriveMountTimer?.cancel();
       _remoteDriveMountTimer = Timer(const Duration(seconds: 10), () {
         if (_disposed || !_remoteDriveBusy) return;
         _remoteDriveBusy = false;
         _remoteDriveError = 'TIMEOUT';
-        _emitToast('挂载超时，请确认电脑端已更新到 v1.5.0 且已安装 WinFsp');
+        _restartEventPollTimer();
+        _emitToast('挂载超时，请确认电脑端已更新到 v1.5.1 且已安装 WinFsp');
         notifyListeners();
       });
       notifyListeners();
     } catch (_) {
       _remoteDriveBusy = false;
+      _restartEventPollTimer();
       notifyListeners();
     }
   }
@@ -2968,6 +2868,7 @@ class RemoteSessionController extends ChangeNotifier {
     _remoteDriveBusy = false;
     _remoteDriveMountPoint = '';
     _remoteDriveError = null;
+    _restartEventPollTimer();
     _emitToast('已卸载远程磁盘');
     notifyListeners();
   }
@@ -3004,12 +2905,129 @@ class RemoteSessionController extends ChangeNotifier {
           _emitToast(message);
         }
       } catch (_) {}
+      _restartEventPollTimer();
       notifyListeners();
       return;
     }
 
     // Filesystem RPC request from Windows WinFsp host: execute on Android SAF background pool.
     unawaited(_dispatchRemoteDriveRpc(packet));
+  }
+
+  void _restartEventPollTimer() {
+    _eventPollTimer?.cancel();
+    _eventPollTimer = null;
+    if (_disposed || _sessionHandle == null) return;
+    final fastPoll = _remoteDriveMounted || _remoteDriveBusy;
+    _eventPollTimer = Timer.periodic(
+      Duration(milliseconds: fastPoll ? 2 : 16),
+      (_) => _drainNativeEvents(),
+    );
+  }
+
+  void _drainNativeEvents() {
+    final sess = _sessionHandle;
+    if (sess == null || _disposed) return;
+    final maxPerTick = (_remoteDriveMounted || _remoteDriveBusy) ? 512 : 64;
+    for (var i = 0; i < maxPerTick; i++) {
+      final ev = engine.pollEvent(sess);
+      if (ev == null) break;
+      switch (ev.type) {
+        case 1: // FirstFrameRendered
+          if (!_hasReceivedFirstFrame) {
+            _hasReceivedFirstFrame = true;
+            _confirmSessionAfterFirstFrame();
+            _requestTextFocus();
+            notifyListeners();
+          }
+          break;
+        case 2: // HostStatusJson
+          try {
+            final map =
+                jsonDecode(utf8.decode(ev.payload)) as Map<String, dynamic>;
+            final next = HostSessionStatusDto.fromJson(map);
+            final prev = _hostStatus;
+            final actionChanged = next.lastAction.isNotEmpty &&
+                ((next.lastActionSeq > 0 &&
+                        next.lastActionSeq != prev.lastActionSeq) ||
+                    next.lastAction != prev.lastAction);
+            final sizeChanged =
+                next.streamWidth != prev.streamWidth ||
+                next.streamHeight != prev.streamHeight;
+            _hostStatus = next;
+            _virtualSpeaker = next.virtualSpeakerActive;
+            if (next.requiresSecureDesktopInput && _pointerCaptureActive) {
+              unawaited(togglePointerCapture());
+            }
+            if (actionChanged) {
+              if (next.lastAction == 'VIRTUAL_SPEAKER_ROUTE_FAILED') {
+                _emitToast('被控端静音切换失败，请重试');
+              } else if (next.lastAction == 'VIRTUAL_AUDIO_ATTACH_FAILED') {
+                _emitToast('被控端虚拟音频设备挂载失败，请重试');
+              } else if (next.lastAction == 'AUDIO_DRIVER_UNAVAILABLE') {
+                _emitToast('被控端虚拟音频驱动未就绪，无法启用');
+              } else if (next.lastAction == 'CLIENT_RES_VDD_UNAVAILABLE') {
+                _emitToast('被控端不支持该分辨率且虚拟屏驱动未就绪，已保持原分辨率');
+              }
+            }
+            _restoreProfile();
+            if (sizeChanged &&
+                next.streamWidth > 0 &&
+                next.streamHeight > 0) {
+              platformBridge.resizeSurface(
+                width: next.streamWidth,
+                height: next.streamHeight,
+              );
+            }
+            notifyListeners();
+          } catch (_) {}
+          break;
+        case 3: // AuxData
+          _auxChannel?.handleIncomingPacket(ev.payload);
+          break;
+        case 6: // HostTextFocus
+          final next = HostTextFocus.fromBytes(ev.payload);
+          if (next == null) break;
+          _textFocusAnswered = true;
+          if (next != _textFocus) {
+            _textFocus = next;
+            notifyListeners();
+          }
+          break;
+        case 4: // SessionEnded
+          final reason = utf8.decode(ev.payload, allowMalformed: true);
+          _handleRemoteEnded(reason.isNotEmpty ? reason : '连接已断开');
+          break;
+        case 5: // RelayOutgoingPacket
+          final ws = _relayWs;
+          if (ws != null &&
+              ws.readyState == WebSocket.open &&
+              ev.payload.isNotEmpty) {
+            final framed = Uint8List(2 + ev.payload.length);
+            ByteData.sublistView(framed)
+                .setUint16(0, ev.payload.length, Endian.little);
+            framed.setAll(2, ev.payload);
+            try {
+              ws.add(framed);
+            } catch (_) {}
+          }
+          break;
+        case 7: // RequestSurfaceRebind (native watchdog detected stale/missing surface)
+          unawaited(_rebindSurfaceForRecovery());
+          break;
+        case 8: // HostCursorShape
+          if (ev.flags != _remoteCursorShape) {
+            _remoteCursorShape = ev.flags;
+            notifyListeners();
+          }
+          break;
+        case 9: // HostGamepadRumble
+          if (!_viewOnly && ev.payload.length == 2) {
+            unawaited(platformBridge.setGamepadRumble(ev.payload[0], ev.payload[1]));
+          }
+          break;
+      }
+    }
   }
 
   Future<void> _dispatchRemoteDriveRpc(Uint8List packet) async {

@@ -101,7 +101,7 @@ namespace osmium::mobile
         void ConfigureUdpBuffers(int sock)
         {
             int rcvBuf = 2 * 1024 * 1024;
-            int sndBuf = 256 * 1024;
+            int sndBuf = 2 * 1024 * 1024;
             setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
             setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &sndBuf, sizeof(sndBuf));
         }
@@ -2425,9 +2425,9 @@ namespace osmium::mobile
             {
                 m_KcpAux = std::make_unique<kcp::KcpSession>(proto::kKcpConvAux);
                 m_KcpAux->SetMtu(proto::kKcpMtu);
-                m_KcpAux->SetNoDelay(1, 10, 2, 0);
-                m_KcpAux->SetMinRto(30);
-                m_KcpAux->SetWndSize(128, 256);
+                m_KcpAux->SetNoDelay(1, 5, 2, 0);
+                m_KcpAux->SetMinRto(25);
+                m_KcpAux->SetWndSize(512, 1024);
             }
             m_KcpStop = false;
             m_KcpActive.store(true, std::memory_order_release);
@@ -2520,11 +2520,11 @@ namespace osmium::mobile
                 }
                 if (m_KcpAux)
                 {
-                    m_KcpAux->Update(nowMs, auxSegs, 24U);
+                    m_KcpAux->Update(nowMs, auxSegs, 128U);
                 }
                 if (ctrlSegs.empty() && auxSegs.empty())
                 {
-                    uint32_t nextMs = nowMs + 15U;
+                    uint32_t nextMs = nowMs + 10U;
                     if (m_KcpCtrl)
                     {
                         const uint32_t cNext = m_KcpCtrl->Check(nowMs);
@@ -2536,7 +2536,7 @@ namespace osmium::mobile
                         if (static_cast<int32_t>(aNext - nextMs) < 0) nextMs = aNext;
                     }
                     const int32_t diff = static_cast<int32_t>(nextMs - nowMs);
-                    const uint32_t sleepMs = static_cast<uint32_t>(std::clamp<int32_t>(diff, 2, 20));
+                    const uint32_t sleepMs = static_cast<uint32_t>(std::clamp<int32_t>(diff, 1, 10));
                     m_KcpPumpCv.wait_for(kl, std::chrono::milliseconds(sleepMs));
                 }
             }
@@ -2588,7 +2588,7 @@ namespace osmium::mobile
                         msg.clear();
                     }
                 }
-                sess->Flush(nowMs, ackSegs, (conv == proto::kKcpConvAux) ? 24U : 0U);
+                sess->Flush(nowMs, ackSegs, (conv == proto::kKcpConvAux) ? 128U : 0U);
             }
             if (!m_KcpDeliveredQueue.empty())
             {
@@ -2636,7 +2636,7 @@ namespace osmium::mobile
                         }
                         if (sess->Send(appMsg.data(), appMsg.size(), nowMs))
                         {
-                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 24U : 0U);
+                            sess->Flush(nowMs, outSegs, (conv == proto::kKcpConvAux) ? 128U : 0U);
                             sent = true;
                         }
                     }
