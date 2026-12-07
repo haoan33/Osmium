@@ -121,6 +121,19 @@ Future<T> _defaultEngineOpRunner<T>(FutureOr<T> Function() op) =>
   return (res.success, res.route, res.endpoint);
 };
 
+String? Function() _refreshCandidatesOp(
+  OsmiumEngine Function() engineFactory,
+  int transportAddr,
+  String? stunHost,
+  int stunPort,
+) => () {
+  return engineFactory().refreshTransportCandidates(
+    transport: Pointer<Void>.fromAddress(transportAddr),
+    stunHost: stunHost,
+    stunPort: stunPort,
+  );
+};
+
 (int, String) Function() _authenticateOp(
   OsmiumEngine Function() engineFactory,
   int transportAddr,
@@ -637,6 +650,21 @@ class RemoteSessionController extends ChangeNotifier {
           bridgeComp.complete(e);
         }
       }),
+      signaling.candidateTrickleStream.listen((e) {
+        if (e.sessionId != sid || aborted() || relayOnly) return;
+        final trimmed = e.candidateJson.trim();
+        if (trimmed.isEmpty) return;
+        final ptr = e.channel == 'audio'
+            ? _audioTransportHandle
+            : _transportHandle;
+        if (ptr == null || ptr.address == 0) return;
+        try {
+          engine.addTransportPeerCandidates(
+            transport: ptr,
+            candidatesJson: trimmed,
+          );
+        } catch (_) {}
+      }),
       signaling.relayFallbackStream.listen((e) {
         if (e.sessionId == sid &&
             e.channel != 'audio' &&
@@ -896,7 +924,7 @@ class RemoteSessionController extends ChangeNotifier {
       }
       _transportHandle = transportPtr;
       final transportAddr = transportPtr.address;
-      final localCandidatesJson = transportRes.$2;
+      var localCandidatesJson = transportRes.$2;
 
       var localAudioCandidatesJson = '[]';
       if (preAudioTransportFuture != null) {
@@ -1003,6 +1031,14 @@ class RemoteSessionController extends ChangeNotifier {
                 : '直连通道重试中（第$attempt/$maxDirectAttempts次）...',
           );
           if (attempt > 1) {
+            final refreshed = await _runTransportOp(
+              transportAddr,
+              _refreshCandidatesOp(engineFactory, transportAddr, stunHost, stunPort),
+            );
+            if (aborted()) return false;
+            if (refreshed != null && refreshed.trim().isNotEmpty) {
+              localCandidatesJson = refreshed;
+            }
             signaling.sendBridgeCandidates(
               sessionId: sid,
               candidatesJson: localCandidatesJson,
@@ -1017,7 +1053,7 @@ class RemoteSessionController extends ChangeNotifier {
               transportAddr,
               sessionToken,
               peerCandidates,
-              1800,
+              2400,
             ),
           );
           if (aborted()) return false;
@@ -1639,7 +1675,7 @@ class RemoteSessionController extends ChangeNotifier {
               audioAddr,
               audioSessionToken,
               audioCandidates,
-              1800,
+              2400,
             ),
           );
           if (aborted()) return;

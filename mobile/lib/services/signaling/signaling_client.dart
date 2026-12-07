@@ -103,6 +103,20 @@ class BridgeReadyEvent {
   final int punchDelayMs;
 }
 
+class CandidateTrickleEvent {
+  const CandidateTrickleEvent({
+    required this.sessionId,
+    this.fromDeviceId = '',
+    this.channel = 'video',
+    required this.candidateJson,
+  });
+
+  final String sessionId;
+  final String fromDeviceId;
+  final String channel;
+  final String candidateJson;
+}
+
 class ChatSignalEvent {
   const ChatSignalEvent({
     required this.sessionId,
@@ -288,6 +302,8 @@ class SignalingClient {
   final _challengeCtrl = StreamController<ConnectChallengeEvent>.broadcast();
   final _authVerifiedCtrl = StreamController<String>.broadcast();
   final _bridgeReadyCtrl = StreamController<BridgeReadyEvent>.broadcast();
+  final _candidateTrickleCtrl =
+      StreamController<CandidateTrickleEvent>.broadcast();
   final _chatSignalCtrl = StreamController<ChatSignalEvent>.broadcast();
   final _announcementsCtrl =
       StreamController<List<ServerAnnouncement>>.broadcast();
@@ -326,6 +342,8 @@ class SignalingClient {
   Stream<ConnectChallengeEvent> get challengeStream => _challengeCtrl.stream;
   Stream<String> get authVerifiedStream => _authVerifiedCtrl.stream;
   Stream<BridgeReadyEvent> get bridgeReadyStream => _bridgeReadyCtrl.stream;
+  Stream<CandidateTrickleEvent> get candidateTrickleStream =>
+      _candidateTrickleCtrl.stream;
   Stream<ChatSignalEvent> get chatSignalStream => _chatSignalCtrl.stream;
   Stream<List<ServerAnnouncement>> get announcementsStream =>
       _announcementsCtrl.stream;
@@ -1053,6 +1071,21 @@ class SignalingClient {
         );
         break;
 
+      case 'candidate_trickle':
+        final cand = root['candidate'];
+        final trickleSid = (root['sessionId'] ?? '').toString();
+        if (cand is Map && trickleSid.isNotEmpty) {
+          _candidateTrickleCtrl.add(
+            CandidateTrickleEvent(
+              sessionId: trickleSid,
+              fromDeviceId: (root['fromDeviceId'] ?? '').toString(),
+              channel: (root['channel'] ?? 'video').toString(),
+              candidateJson: jsonEncode(cand),
+            ),
+          );
+        }
+        break;
+
       case 'chat_signal':
         final sid = (root['sessionId'] ?? '').toString();
         final action = (root['action'] ?? '').toString();
@@ -1681,6 +1714,7 @@ class SignalingClient {
     _challengeCtrl.close();
     _authVerifiedCtrl.close();
     _bridgeReadyCtrl.close();
+    _candidateTrickleCtrl.close();
     _chatSignalCtrl.close();
     _announcementsCtrl.close();
     _relayFallbackCtrl.close();

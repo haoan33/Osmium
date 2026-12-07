@@ -270,7 +270,7 @@ public sealed partial class SettingsPage : Page
         if (!s.AdvancedSettingsUnlocked) return;
 
         s.AdvStunProbeTimeoutMs = ReadClampedInt(AdvStunProbeTimeoutBox, 3500, 1000, 10000);
-        s.AdvP2pPunchTimeoutMs = ReadClampedInt(AdvP2pPunchTimeoutBox, 1800, 600, 6000);
+        s.AdvP2pPunchTimeoutMs = ReadClampedInt(AdvP2pPunchTimeoutBox, 2400, 600, 6000);
         s.AdvP2pMaxAttempts = ReadClampedInt(AdvP2pMaxAttemptsBox, 2, 1, 5);
         s.AdvKcpIntervalMs = ReadClampedInt(AdvKcpIntervalBox, 10, 5, 40);
         s.AdvKcpMinRtoMs = ReadClampedInt(AdvKcpMinRtoBox, 20, 10, 100);

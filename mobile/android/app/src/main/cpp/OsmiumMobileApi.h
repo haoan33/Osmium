@@ -131,6 +131,17 @@ OSMIUM_MOBILE_API void OsmiumMobile_ConfigureTransportP2pUpgrade(
 OSMIUM_MOBILE_API int32_t OsmiumMobile_GetTransportRoute(
     void* transport);
 
+OSMIUM_MOBILE_API int32_t OsmiumMobile_RefreshTransportCandidates(
+    void* transport,
+    const char* stunHost,
+    uint16_t stunPort,
+    char* outCandidatesJson,
+    int32_t jsonCap);
+
+OSMIUM_MOBILE_API void OsmiumMobile_AddTransportPeerCandidates(
+    void* transport,
+    const char* candidatesJson);
+
 OSMIUM_MOBILE_API int32_t OsmiumMobile_ConnectPeerP2P(
     void* transport,
     const uint8_t* sessionToken16,

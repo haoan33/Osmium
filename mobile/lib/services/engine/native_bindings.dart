@@ -183,6 +183,18 @@ class NativeBindings {
           int Function(Pointer<Void>)
         >('OsmiumMobile_GetTransportRoute');
 
+    refreshTransportCandidates = _lib
+        .lookupFunction<
+          Int32 Function(Pointer<Void>, Pointer<Utf8>, Uint16, Pointer<Utf8>, Int32),
+          int Function(Pointer<Void>, Pointer<Utf8>, int, Pointer<Utf8>, int)
+        >('OsmiumMobile_RefreshTransportCandidates');
+
+    addTransportPeerCandidates = _lib
+        .lookupFunction<
+          Void Function(Pointer<Void>, Pointer<Utf8>),
+          void Function(Pointer<Void>, Pointer<Utf8>)
+        >('OsmiumMobile_AddTransportPeerCandidates');
+
     connectPeerP2P = _lib
         .lookupFunction<
           Int32 Function(
@@ -618,6 +630,16 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int, Pointer<Utf8>, int, int, int)
   configureTransportP2pUpgrade;
   late final int Function(Pointer<Void>) getTransportRoute;
+  late final int Function(
+    Pointer<Void>,
+    Pointer<Utf8>,
+    int,
+    Pointer<Utf8>,
+    int,
+  )
+  refreshTransportCandidates;
+  late final void Function(Pointer<Void>, Pointer<Utf8>)
+  addTransportPeerCandidates;
   late final int Function(
     Pointer<Void>,
     Pointer<Uint8>,

@@ -828,7 +828,7 @@ public sealed class OsmiumSettings
     {
         get;
         set;
-    } = 1800;
+    } = 2400;
 
     public int AdvP2pMaxAttempts
     {
@@ -947,7 +947,7 @@ public sealed class OsmiumSettings
     public void ResetAdvancedSettingsToDefaults()
     {
         AdvStunProbeTimeoutMs = 3500;
-        AdvP2pPunchTimeoutMs = 1800;
+        AdvP2pPunchTimeoutMs = 2400;
         AdvP2pMaxAttempts = 2;
         AdvKcpMode = 0;
         AdvKcpIntervalMs = 10;

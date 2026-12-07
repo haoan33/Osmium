@@ -5603,6 +5603,31 @@ OSMIUM_API void Osmium_DestroyTransport(void* transport)
     delete t;
 }
 
+OSMIUM_API int32_t Osmium_RefreshTransportCandidates(
+    void* transport,
+    const char* stunHost,
+    uint16_t stunPort,
+    char* outLocalCandidatesJson,
+    int32_t jsonBufLen)
+{
+    if (!transport) return 0;
+    std::string candidatesJson;
+    if (!static_cast<OsmiumTransport*>(transport)->RefreshCandidates(stunHost, stunPort, candidatesJson))
+    {
+        return 0;
+    }
+    CopyStringSafe(outLocalCandidatesJson, static_cast<size_t>(jsonBufLen), candidatesJson);
+    return 1;
+}
+
+OSMIUM_API void Osmium_AddTransportPeerCandidates(
+    void* transport,
+    const char* candidatesJson)
+{
+    if (!transport || !candidatesJson || !*candidatesJson) return;
+    static_cast<OsmiumTransport*>(transport)->AddPeerCandidates(candidatesJson);
+}
+
 OSMIUM_API int32_t Osmium_ConnectPeerP2P(
     void* transport,
     const uint8_t* sessionToken16,

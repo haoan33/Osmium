@@ -55,6 +55,13 @@ namespace osmium
             std::string& outCandidatesJson,
             bool probePublic = true);
 
+        bool RefreshCandidates(
+            const char* stunHost,
+            uint16_t stunPort,
+            std::string& outCandidatesJson);
+
+        void AddPeerCandidates(const char* candidatesJson);
+
         bool ConnectPeer(
             const uint8_t sessionToken[16],
             proto::PeerRole localRole,
@@ -231,6 +238,9 @@ namespace osmium
         uint32_t m_SweepHintIp = 0;
         uint16_t m_SweepHintPort1 = 0;
         uint16_t m_SweepHintPort2 = 0;
+        std::mutex m_TrickleMutex;
+        std::vector<CandidateEndpoint> m_PendingTrickleCandidates;
+        std::atomic<bool> m_HasTrickleCandidates{false};
 
         uint8_t m_SessionToken[16]{};
         proto::PeerRole m_LocalRole = proto::PeerRole::Client;

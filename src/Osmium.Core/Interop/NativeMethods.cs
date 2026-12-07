@@ -533,6 +533,19 @@ public static class NativeMethods
     public static extern void Osmium_DestroyTransport(IntPtr transport);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern int Osmium_RefreshTransportCandidates(
+        IntPtr transport,
+        string? stunHost,
+        ushort stunPort,
+        System.Text.StringBuilder outLocalCandidatesJson,
+        int jsonBufLen);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
+    public static extern void Osmium_AddTransportPeerCandidates(
+        IntPtr transport,
+        string candidatesJson);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi)]
     public static extern int Osmium_ConnectPeerP2P(
         IntPtr transport,
         byte[] sessionToken16,

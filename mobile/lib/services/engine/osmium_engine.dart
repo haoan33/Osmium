@@ -284,6 +284,50 @@ class OsmiumEngine {
     return b.getTransportRoute(transport);
   }
 
+  String? refreshTransportCandidates({
+    required Pointer<Void> transport,
+    String? stunHost,
+    int stunPort = 0,
+  }) {
+    final b = _bindings;
+    if (b == null || transport == nullptr) return null;
+    final hostPtr = (stunHost != null && stunHost.isNotEmpty)
+        ? stunHost.toNativeUtf8()
+        : nullptr;
+    final jsonBuf = calloc<Uint8>(16384);
+    try {
+      final ok = b.refreshTransportCandidates(
+        transport,
+        hostPtr,
+        stunPort,
+        jsonBuf.cast<Utf8>(),
+        16384,
+      );
+      if (ok == 0) return null;
+      final s = jsonBuf.cast<Utf8>().toDartString();
+      return s.trim().isEmpty ? null : s;
+    } finally {
+      if (hostPtr != nullptr) calloc.free(hostPtr);
+      calloc.free(jsonBuf);
+    }
+  }
+
+  void addTransportPeerCandidates({
+    required Pointer<Void> transport,
+    required String candidatesJson,
+  }) {
+    final b = _bindings;
+    if (b == null || transport == nullptr || candidatesJson.trim().isEmpty) {
+      return;
+    }
+    final ptr = candidatesJson.toNativeUtf8();
+    try {
+      b.addTransportPeerCandidates(transport, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
   P2PConnectResult connectPeerP2P({
     required Pointer<Void> transport,
     required Uint8List sessionToken16,

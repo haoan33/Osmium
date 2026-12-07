@@ -780,6 +780,30 @@ public sealed partial class SignalingClient : IDisposable
                     BridgeReady?.Invoke(args);
                     break;
                 }
+                case "candidate_trickle":
+                {
+                    if (root.TryGetProperty("candidate", out var cand) && cand.ValueKind == JsonValueKind.Object)
+                    {
+                        var args = new CandidateTrickleEventArgs
+                        {
+                            SessionId = root.TryGetProperty("sessionId", out var sid) && sid.ValueKind == JsonValueKind.String
+                                ? sid.GetString() ?? string.Empty
+                                : string.Empty,
+                            FromDeviceId = root.TryGetProperty("fromDeviceId", out var fid) && fid.ValueKind == JsonValueKind.String
+                                ? fid.GetString() ?? string.Empty
+                                : string.Empty,
+                            Channel = root.TryGetProperty("channel", out var ch) && ch.ValueKind == JsonValueKind.String
+                                ? ch.GetString() ?? "video"
+                                : "video",
+                            CandidateJson = cand.GetRawText()
+                        };
+                        if (!string.IsNullOrEmpty(args.SessionId))
+                        {
+                            CandidateTrickleReceived?.Invoke(args);
+                        }
+                    }
+                    break;
+                }
                 case "chat_signal":
                 {
                     var args = new ChatSignalEventArgs

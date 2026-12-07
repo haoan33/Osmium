@@ -25,7 +25,7 @@
 namespace osmium::natpunch
 {
     constexpr uint8_t kPunchFlagNominate = 0x01;
-    constexpr uint64_t kRouterPressureCooldownMs = 30ULL * 60ULL * 1000ULL;
+    constexpr uint64_t kRouterPressureCooldownMs = 90ULL * 1000ULL;
 
     enum class PunchBudgetProfile : uint8_t
     {
@@ -250,6 +250,25 @@ namespace osmium::natpunch
         {
             info.kind = NatKind::SymHard;
             info.portSpan = 65535;
+            if (extraBindPort >= 1024 && extraLocalPort >= 1024 && extraBindPort == extraLocalPort)
+            {
+                bool primaryMatched = (localPrimaryPort == 0);
+                if (!primaryMatched)
+                {
+                    for (const auto& o : active)
+                    {
+                        if (o.mappedPort == localPrimaryPort)
+                        {
+                            primaryMatched = true;
+                            break;
+                        }
+                    }
+                }
+                if (primaryMatched)
+                {
+                    info.portPreserving = true;
+                }
+            }
             return info;
         }
 
@@ -515,40 +534,41 @@ namespace osmium::natpunch
     
     
     
-    constexpr int kSymToConeSockets = 96;
-    constexpr int kSymToConeSocketsConservative = 64;
-    constexpr int kSymToConeSocketsPba = 32;
-    constexpr int kSymToConeSocketsPbaConservative = 20;
-    constexpr int kSymToConeSweepPorts = 1800;
-    constexpr int kSymToConeSweepPortsConservative = 1200;
-    constexpr int kSymToConeSweepPortsPba = 768;
-    constexpr int kSymToConeSweepPortsPbaConservative = 512;
-    constexpr int kSymToConeSweepSpreadMs = 1800;
+    constexpr int kSymToConeSockets = 144;
+    constexpr int kSymToConeSocketsConservative = 80;
+    constexpr int kSymToConeSocketsPba = 64;
+    constexpr int kSymToConeSocketsPbaConservative = 32;
+    constexpr int kSymToConeSweepPorts = 3200;
+    constexpr int kSymToConeSweepPortsConservative = 1600;
+    constexpr int kSymToConeSweepPortsPba = 1536;
+    constexpr int kSymToConeSweepPortsPbaConservative = 768;
+    constexpr int kSymToConeSweepSpreadMs = 2200;
 
-    constexpr int kBothEasySymSockets = 84;
-    constexpr int kBothEasySymSocketsConservative = 64;
-    constexpr int kBothEasySymFallbackPortsPerSocket = 16;
-    constexpr int kBothEasySymFallbackPortsPerSocketRetry = 8;
-    constexpr int kBothEasySymFallbackSpreadMs = 1500;
+    constexpr int kBothEasySymSockets = 112;
+    constexpr int kBothEasySymSocketsConservative = 80;
+    constexpr int kBothEasySymFallbackPortsPerSocket = 24;
+    constexpr int kBothEasySymFallbackPortsPerSocketRetry = 16;
+    constexpr int kBothEasySymFallbackSpreadMs = 1800;
 
-    constexpr int kHardSymSocketsPba4k = 48;
-    constexpr int kHardSymPortsPba4k = 34;
-    constexpr int kHardSymPortsPba4kRetry = 24;
-    constexpr int kHardSymSpreadMsPba4k = 2100;
+    constexpr int kHardSymSocketsPba4k = 56;
+    constexpr int kHardSymPortsPba4k = 36;
+    constexpr int kHardSymPortsPba4kRetry = 28;
+    constexpr int kHardSymSpreadMsPba4k = 2200;
 
-    constexpr int kHardSymSocketsPba1k = 32;
-    constexpr int kHardSymPortsPba1k = 32;
-    constexpr int kHardSymPortsPba1kRetry = 22;
-    constexpr int kHardSymSpreadMsPba1k = 1900;
+    constexpr int kHardSymSocketsPba1k = 40;
+    constexpr int kHardSymPortsPba1k = 36;
+    constexpr int kHardSymPortsPba1kRetry = 28;
+    constexpr int kHardSymSpreadMsPba1k = 2100;
 
-    constexpr int kHardSymSocketsWide = 16;
-    constexpr int kHardSymPortsWide = 18;
-    constexpr int kHardSymSpreadMsWide = 1600;
+    constexpr int kHardSymSocketsWide = 48;
+    constexpr int kHardSymPortsWide = 28;
+    constexpr int kHardSymPortsWideRetry = 24;
+    constexpr int kHardSymSpreadMsWide = 2400;
 
-    constexpr int kHardSymSocketsConservative = 24;
+    constexpr int kHardSymSocketsConservative = 28;
     constexpr int kHardSymPortsConservative = 22;
-    constexpr int kHardSymPortsConservativeRetry = 8;
-    constexpr int kHardSymSpreadMsConservative = 2000;
+    constexpr int kHardSymPortsConservativeRetry = 14;
+    constexpr int kHardSymSpreadMsConservative = 2100;
 
     
     constexpr int kHardSymSockets = kHardSymSocketsPba4k;
@@ -676,11 +696,11 @@ namespace osmium::natpunch
                 plan.sweepSpreadMs = conservative ? 2000 : kSymToConeSweepSpreadMs;
                 if (peerKind == NatKind::SymEasy && peerDelta != 0 && peerBasePort != 0)
                 {
-                    plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 200 : 320, 16);
+                    plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 280 : 480, 24);
                     plan.sprayPeerPorts = true;
                     plan.sweepDelayMs = 350;
                 }
-                plan.minTimeoutMs = 2400;
+                plan.minTimeoutMs = 2600;
                 return plan;
             }
             if (!localPp && peerPp)
@@ -691,7 +711,7 @@ namespace osmium::natpunch
                                         ? (conservative ? kSymToConeSocketsPbaConservative : kSymToConeSocketsPba)
                                         : (conservative ? kSymToConeSocketsConservative : kSymToConeSockets);
                 plan.sweepPorts = false;
-                plan.minTimeoutMs = 2400;
+                plan.minTimeoutMs = 2600;
                 return plan;
             }
         }
@@ -704,7 +724,7 @@ namespace osmium::natpunch
                                     ? (conservative ? kSymToConeSocketsPbaConservative : kSymToConeSocketsPba)
                                     : (conservative ? kSymToConeSocketsConservative : kSymToConeSockets);
             plan.sweepPorts = false;
-            plan.minTimeoutMs = 2400;
+            plan.minTimeoutMs = 2600;
             return plan;
         }
 
@@ -722,7 +742,7 @@ namespace osmium::natpunch
             plan.sweepSpreadMs = (conservative || peerTightPba) ? 2000 : kSymToConeSweepSpreadMs;
             if (peerKind == NatKind::SymEasy && peerDelta != 0 && peerBasePort != 0)
             {
-                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 200 : 320, 16);
+                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 280 : 480, 24);
                 plan.sprayPeerPorts = true;
                 plan.sweepDelayMs = 350;
             }
@@ -736,7 +756,7 @@ namespace osmium::natpunch
             {
                 plan.sweepDelayMs = 40;
             }
-            plan.minTimeoutMs = 2400;
+            plan.minTimeoutMs = 2600;
             return plan;
         }
 
@@ -752,39 +772,39 @@ namespace osmium::natpunch
             plan.anchorWave0 = BuildEasySymAnchorBand(peerBasePort, peerDelta, conservative ? 35 : 45);
             plan.anchorWave1 = BuildEasySymAnchorBand(peerBasePort, peerDelta, conservative ? 125 : 165);
             plan.anchorWave1DelayMs = 300;
-            plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 96 : 160, 8);
+            plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 140 : 240, 12);
             plan.sweepPorts = true;
-            plan.sweepDelayMs = 700;
-            plan.sweepPortsPerSocket = conservative ? 8 : kBothEasySymFallbackPortsPerSocket;
-            plan.sweepPortsPerSocketRetry = conservative ? 4 : kBothEasySymFallbackPortsPerSocketRetry;
+            plan.sweepDelayMs = 600;
+            plan.sweepPortsPerSocket = conservative ? 12 : kBothEasySymFallbackPortsPerSocket;
+            plan.sweepPortsPerSocketRetry = conservative ? 8 : kBothEasySymFallbackPortsPerSocketRetry;
             plan.sweepSpreadMs = kBothEasySymFallbackSpreadMs;
-            plan.minTimeoutMs = 2400;
+            plan.minTimeoutMs = 2600;
             return plan;
         }
 
         plan.mode = PunchMode::SymToSymHard;
         plan.sweepPorts = true;
-        plan.minTimeoutMs = 2400;
+        plan.minTimeoutMs = 2600;
 
         const bool isHardVsEasy = (local.kind == NatKind::SymEasy) != (peerKind == NatKind::SymEasy);
         if (isHardVsEasy)
         {
             if (peerKind == NatKind::SymEasy && peerDelta != 0 && peerBasePort != 0)
             {
-                plan.extraSockets = conservative ? 16 : 28;
-                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 96 : 160, 8);
+                plan.extraSockets = conservative ? 24 : 48;
+                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 140 : 240, 12);
                 plan.sprayPeerPorts = true;
                 plan.sweepDelayMs = 250;
-                plan.sweepPortsPerSocket = conservative ? 14 : 22;
-                plan.sweepPortsPerSocketRetry = conservative ? 6 : 10;
-                plan.sweepSpreadMs = 2000;
+                plan.sweepPortsPerSocket = conservative ? 20 : 32;
+                plan.sweepPortsPerSocketRetry = conservative ? 14 : 24;
+                plan.sweepSpreadMs = 2200;
             }
             else
             {
-                plan.extraSockets = conservative ? 20 : 32;
-                plan.sweepPortsPerSocket = conservative ? 16 : 24;
-                plan.sweepPortsPerSocketRetry = conservative ? 6 : 12;
-                plan.sweepSpreadMs = 2000;
+                plan.extraSockets = conservative ? 28 : 48;
+                plan.sweepPortsPerSocket = conservative ? 20 : 34;
+                plan.sweepPortsPerSocketRetry = conservative ? 14 : 26;
+                plan.sweepSpreadMs = 2200;
             }
             return plan;
         }
@@ -798,9 +818,9 @@ namespace osmium::natpunch
 
         if (localWide || peerCluster == PeerPortCluster::Wide)
         {
-            plan.extraSockets = kHardSymSocketsWide;
-            plan.sweepPortsPerSocket = conservative ? 10 : kHardSymPortsWide;
-            plan.sweepPortsPerSocketRetry = 0; 
+            plan.extraSockets = conservative ? 24 : kHardSymSocketsWide;
+            plan.sweepPortsPerSocket = conservative ? 18 : kHardSymPortsWide;
+            plan.sweepPortsPerSocketRetry = conservative ? 12 : kHardSymPortsWideRetry;
             plan.sweepSpreadMs = kHardSymSpreadMsWide;
             return plan;
         }
@@ -833,10 +853,10 @@ namespace osmium::natpunch
         }
 
         
-        plan.extraSockets = 32;
-        plan.sweepPortsPerSocket = 24;
-        plan.sweepPortsPerSocketRetry = 12;
-        plan.sweepSpreadMs = 1900;
+        plan.extraSockets = 48;
+        plan.sweepPortsPerSocket = 32;
+        plan.sweepPortsPerSocketRetry = 24;
+        plan.sweepSpreadMs = 2200;
         return plan;
     }
 
@@ -938,6 +958,13 @@ namespace osmium::natpunch
                     const int hi = (std::min)(static_cast<int>(kMaxPort),
                                               static_cast<int>((std::max)(hintPort1, hintPort2)) + 2048);
                     appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
+                }
+                else
+                {
+                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 256)),
+                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 256)));
+                    appendRange(static_cast<uint16_t>((std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort2) - 256)),
+                                static_cast<uint16_t>((std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort2) + 256)));
                 }
             }
             else if (hasH1 && !hasH2)

@@ -285,7 +285,7 @@ namespace osmium
         hints.ai_family = AF_INET;
         hints.ai_socktype = SOCK_DGRAM;
         const uint64_t startMs = NowMillis();
-        const uint64_t deadline = startMs + 550;
+        const uint64_t deadline = startMs + 850;
         for (size_t i = 0; i < targets.size(); ++i)
         {
             auto& target = targets[i];
@@ -404,6 +404,61 @@ namespace osmium
             if (bv.sock != INVALID_SOCKET && bv.sock != keep) closesocket(bv.sock);
         }
         m_ExtraV6Socks.clear();
+    }
+
+    bool OsmiumTransport::RefreshCandidates(
+        const char* stunHost,
+        uint16_t stunPort,
+        std::string& outCandidatesJson)
+    {
+        if (m_Closed.load(std::memory_order_acquire) || m_Connected.load(std::memory_order_acquire) ||
+            m_RelayMode.load(std::memory_order_acquire))
+        {
+            return false;
+        }
+
+        CloseExtraSockets();
+        CloseExtraV6Sockets();
+        if (m_PortMap.mapped)
+        {
+            portmap::PortMapResult pm = m_PortMap;
+            m_PortMap.mapped = false;
+            portmap::UnmapUdp(pm);
+        }
+        SOCKET old4 = m_Sock4;
+        SOCKET old6 = m_Sock6;
+        m_Sock4 = INVALID_SOCKET;
+        m_Sock6 = INVALID_SOCKET;
+        m_ActiveSock.store(INVALID_SOCKET, std::memory_order_release);
+        if (old4 != INVALID_SOCKET) closesocket(old4);
+        if (old6 != INVALID_SOCKET && old6 != old4) closesocket(old6);
+
+        m_LocalPort4 = 0;
+        m_LocalPort6 = 0;
+        m_HasStunKeepaliveAddr = false;
+        m_PunchAttemptCount = 0;
+        m_LocalNat = natpunch::NatInfo{};
+        m_PortSweep.reset();
+        m_SweepHintIp = 0;
+        m_SweepHintPort1 = 0;
+        m_SweepHintPort2 = 0;
+
+        return InitializeAndProbeStun(stunHost, stunPort, outCandidatesJson, true);
+    }
+
+    void OsmiumTransport::AddPeerCandidates(const char* candidatesJson)
+    {
+        if (!candidatesJson || !*candidatesJson || m_Closed.load(std::memory_order_acquire)) return;
+        auto parsed = ParseCandidatesJson(candidatesJson);
+        if (parsed.empty()) return;
+        {
+            std::lock_guard<std::mutex> lock(m_TrickleMutex);
+            for (auto& ep : parsed)
+            {
+                m_PendingTrickleCandidates.push_back(std::move(ep));
+            }
+            m_HasTrickleCandidates.store(true, std::memory_order_release);
+        }
     }
 
     bool OsmiumTransport::InitializeAndProbeStun(
@@ -1039,7 +1094,7 @@ namespace osmium
         };
 
 
-        const uint64_t deadline = NowMillis() + 950ULL;
+        const uint64_t deadline = NowMillis() + 1800ULL;
         size_t wave0Sent = 0;
         for (size_t i = 0; i < stunTargets.size() && wave0Sent < 4; ++i)
         {
@@ -1047,7 +1102,7 @@ namespace osmium
             sendStunTo(i, 0);
             ++wave0Sent;
         }
-        waitStunReply((std::min)(NowMillis() + 280ULL, deadline), 3, true);
+        waitStunReply((std::min)(NowMillis() + 420ULL, deadline), 3, true);
 
 
         if (natObs.size() < 3 &&
@@ -1083,15 +1138,19 @@ namespace osmium
             bool hasProbeSrv = false;
             for (size_t i = 0; i < natObs.size(); ++i)
             {
-                if (natObs[i].mappedIp != prelim.publicIp) continue;
-                ++cntOnIp;
+                if (natObs[i].mappedIp == prelim.publicIp) ++cntOnIp;
                 if (!hasProbeSrv && i < responsiveServers.size())
                 {
                     probeSrv = responsiveServers[i];
-                    hasProbeSrv = true;
+                    if (natObs[i].mappedIp == prelim.publicIp) hasProbeSrv = true;
                 }
             }
-            if (cntOnIp >= 2 && hasProbeSrv)
+            if (!hasProbeSrv && !responsiveServers.empty())
+            {
+                probeSrv = responsiveServers.front();
+                hasProbeSrv = true;
+            }
+            if ((cntOnIp >= 2 || natObs.size() >= 2) && hasProbeSrv)
             {
                 SOCKET extraSock = OpenExtraPunchSocket();
                 if (extraSock != INVALID_SOCKET)
@@ -1245,11 +1304,12 @@ namespace osmium
         }
 
 
+        int extraPubCount = 0;
         for (const auto& ob : natObs)
         {
             if (ob.mappedIp != m_LocalNat.publicIp && emitSrflx(ob.mappedIp, ob.mappedPort))
             {
-                break;
+                if (++extraPubCount >= 2) break;
             }
         }
 
@@ -1563,26 +1623,32 @@ namespace osmium
         }
 
         const uint64_t tStart = NowMillis();
-        const uint16_t effectivePeerBase = peerNatPort != 0 ? peerNatPort : peerSrflxPort;
-        const uint16_t effectivePeerAlt =
-            (peerSrflxPort != 0 && peerSrflxPort != effectivePeerBase) ? peerSrflxPort : 0;
-        const natpunch::PunchBudgetProfile budgetProfile = natpunch::GetEffectivePunchProfile(tStart);
-        const natpunch::PunchPlan plan =
-            peerPublicIp != 0
-                ? natpunch::PlanPunch(m_LocalNat, peerNat, peerNatDelta, effectivePeerBase,
-                                      effectivePeerAlt, budgetProfile, peerPortPreserving)
-                : natpunch::PunchPlan{};
-        const int sweepBudget = natpunch::SweepPortsForAttempt(plan, attempt);
-        if (!plan.IsDefault())
+        const int requestedPunchTimeoutMs = punchTimeoutMs;
+        natpunch::PunchBudgetProfile budgetProfile = natpunch::GetEffectivePunchProfile(tStart);
+        natpunch::PunchPlan plan{};
+        int sweepBudget = 0;
+        uint64_t tStartNonLan = likelySameLan ? 220ULL : 0ULL;
+        int tStartPlan = likelySameLan ? 380 : ((hasTier2 && m_HasPublicV6) ? 100 : 0);
+        uint64_t sweepStart = 0;
+        uint64_t probeDeadline = tStart + static_cast<uint64_t>((std::max)(500, punchTimeoutMs));
+        uint64_t deadline = probeDeadline;
+
+        auto recomputePlan = [&](bool fromTrickle)
         {
-            if (plan.sweepPorts && sweepBudget > 0)
+            const uint16_t effectivePeerBase = peerNatPort != 0 ? peerNatPort : peerSrflxPort;
+            const uint16_t effectivePeerAlt =
+                (peerSrflxPort != 0 && peerSrflxPort != effectivePeerBase) ? peerSrflxPort : 0;
+            plan = peerPublicIp != 0
+                       ? natpunch::PlanPunch(m_LocalNat, peerNat, peerNatDelta, effectivePeerBase,
+                                             effectivePeerAlt, budgetProfile, peerPortPreserving)
+                       : natpunch::PunchPlan{};
+            sweepBudget = natpunch::SweepPortsForAttempt(plan, attempt);
+            if (!plan.IsDefault() && plan.sweepPorts && sweepBudget > 0)
             {
                 const uint16_t h1 = peerSrflxPort != 0 ? peerSrflxPort : peerNatPort;
                 const uint16_t h2 = (peerNatPort != 0 && peerNatPort != h1) ? peerNatPort : 0;
-
-
                 const bool needFreshSweep =
-                    !m_PortSweep || attempt == 1 ||
+                    !m_PortSweep || (!fromTrickle && attempt == 1) ||
                     m_SweepHintIp != peerPublicIp || m_SweepHintPort1 != h1 || m_SweepHintPort2 != h2;
                 if (needFreshSweep)
                 {
@@ -1599,7 +1665,13 @@ namespace osmium
                     m_SweepHintPort2 = h2;
                 }
             }
-        }
+            sweepStart = static_cast<uint64_t>(natpunch::SweepStartMs(plan));
+            punchTimeoutMs = natpunch::PunchTimeoutMs(plan, requestedPunchTimeoutMs, tStartPlan, sweepBudget);
+            const uint64_t newProbeDeadline = tStart + static_cast<uint64_t>((std::max)(500, punchTimeoutMs));
+            if (newProbeDeadline > probeDeadline) probeDeadline = newProbeDeadline;
+            if (probeDeadline > deadline) deadline = probeDeadline;
+        };
+        recomputePlan(false);
 
         const bool localIsSym =
             (m_LocalNat.kind == natpunch::NatKind::SymEasy || m_LocalNat.kind == natpunch::NatKind::SymHard);
@@ -1637,14 +1709,6 @@ namespace osmium
         uint8_t punchNomPkt[24]{};
         memcpy(punchNomPkt, punchAckPkt, sizeof(punchNomPkt));
         punchNomPkt[7] = natpunch::kPunchFlagNominate;
-
-
-        const uint64_t tStartNonLan = likelySameLan ? 220ULL : 0ULL;
-        const int tStartPlan = likelySameLan ? 380 : ((hasTier2 && m_HasPublicV6) ? 100 : 0);
-        const auto sweepStart = static_cast<uint64_t>(natpunch::SweepStartMs(plan));
-        punchTimeoutMs = natpunch::PunchTimeoutMs(plan, punchTimeoutMs, tStartPlan, sweepBudget);
-        const uint64_t probeDeadline = tStart + static_cast<uint64_t>((std::max)(500, punchTimeoutMs));
-        uint64_t deadline = probeDeadline;
 
         uint64_t lastBlastMs = 0;
         uint64_t lastStunKaMs = 0;
@@ -1719,6 +1783,108 @@ namespace osmium
             if (peerNominated || earlyDataReady) break;
             if (ackGraceDeadline > 0 && now >= ackGraceDeadline) break;
 
+            if (m_HasTrickleCandidates.exchange(false, std::memory_order_acq_rel))
+            {
+                std::vector<CandidateEndpoint> incoming;
+                {
+                    std::lock_guard<std::mutex> tlock(m_TrickleMutex);
+                    incoming.swap(m_PendingTrickleCandidates);
+                }
+                bool natMetaChanged = false;
+                for (auto& nc : incoming)
+                {
+                    if (excludedRoute != 0 && RouteFromTier(nc.tier) == excludedRoute) continue;
+                    bool exists = false;
+                    for (const auto& cur : peerCandidates)
+                    {
+                        if (IsSameAddr(cur.addr, nc.addr) && cur.type == nc.type)
+                        {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (exists) continue;
+                    peerCandidates.push_back(nc);
+                    if (nc.tier == 1 && nc.type != "loopback")
+                    {
+                        hasRealLan = true;
+                        if (nc.addr.ss_family == AF_INET)
+                        {
+                            peerLanIps.push_back(ntohl(reinterpret_cast<const sockaddr_in*>(&nc.addr)->sin_addr.s_addr));
+                        }
+                    }
+                    else if (nc.tier == 2 && m_Sock6 != INVALID_SOCKET)
+                    {
+                        hasTier2 = true;
+                    }
+                    else if (nc.tier == 3 && nc.addr.ss_family == AF_INET)
+                    {
+                        peerPublicEps.push_back(nc);
+                        const auto* sa = reinterpret_cast<const sockaddr_in*>(&nc.addr);
+                        const uint32_t pubHost = ntohl(sa->sin_addr.s_addr);
+                        if (std::find(peerPublicIps.begin(), peerPublicIps.end(), pubHost) == peerPublicIps.end())
+                        {
+                            peerPublicIps.push_back(pubHost);
+                        }
+                        natpunch::NatKind decKind = natpunch::NatKind::Unknown;
+                        int decDelta = 0;
+                        bool decPp = false;
+                        if (natpunch::DecodeNatType(nc.type, decKind, decDelta, &decPp))
+                        {
+                            peerNat = decKind;
+                            peerNatDelta = decDelta;
+                            peerPortPreserving = decPp;
+                            peerNatPort = ntohs(sa->sin_port);
+                            peerPublicIp = sa->sin_addr.s_addr;
+                            natMetaChanged = true;
+                        }
+                        else
+                        {
+                            if (peerPublicIp == 0)
+                            {
+                                peerPublicIp = sa->sin_addr.s_addr;
+                                natMetaChanged = true;
+                            }
+                            if (sa->sin_addr.s_addr == peerPublicIp)
+                            {
+                                const uint16_t sp = ntohs(sa->sin_port);
+                                if (sp != peerSrflxPort)
+                                {
+                                    peerSrflxPort = sp;
+                                    natMetaChanged = true;
+                                }
+                            }
+                        }
+                    }
+                    if (nc.addr.ss_family == AF_INET6 && m_Sock6 != INVALID_SOCKET)
+                    {
+                        RawSendTo(m_Sock6, nc.addr, nc.addrLen, punchPkt, sizeof(punchPkt));
+                        for (const auto& bv : m_ExtraV6Socks)
+                        {
+                            if (bv.sock != INVALID_SOCKET) RawSendTo(bv.sock, nc.addr, nc.addrLen, punchPkt, sizeof(punchPkt));
+                        }
+                    }
+                    else if (nc.addr.ss_family == AF_INET && m_Sock4 != INVALID_SOCKET)
+                    {
+                        RawSendTo(m_Sock4, nc.addr, nc.addrLen, punchPkt, sizeof(punchPkt));
+                    }
+                }
+                if (natMetaChanged)
+                {
+                    sprayDst4->sin_addr.s_addr = peerPublicIp;
+                    recomputePlan(true);
+                    if (planSocketsOpened && !plan.IsDefault())
+                    {
+                        while (static_cast<int>(m_ExtraSocks.size()) < plan.extraSockets)
+                        {
+                            SOCKET xs = OpenExtraPunchSocket();
+                            if (xs == INVALID_SOCKET) break;
+                            m_ExtraSocks.push_back(xs);
+                        }
+                    }
+                }
+            }
+
             if (isController && receivedAck && !localNominated &&
                 upgradeWaitDeadline > 0 && now >= upgradeWaitDeadline)
             {
@@ -1774,10 +1940,10 @@ namespace osmium
 
                 if (plan.IsDefault() && peerNat == natpunch::NatKind::Unknown &&
                     peerPublicIp != 0 && peerSrflxPort != 0 && !receivedPunch &&
-                    !unknownNeighborSent && elapsed >= tStartNonLan && (attempt >= 2 || elapsed >= 550ULL))
+                    !unknownNeighborSent && elapsed >= tStartNonLan && (attempt >= 2 || elapsed >= 450ULL))
                 {
                     unknownNeighborSent = true;
-                    for (int off = 1; off <= 8; ++off)
+                    for (int off = 1; off <= 16; ++off)
                     {
                         for (int sgn : {1, -1})
                         {
@@ -4409,7 +4575,7 @@ namespace osmium
 
                 int32_t route = 0;
                 std::string ep;
-                if (probe->ConnectPeer(tok, proto::PeerRole::Host, candJson.c_str(), 1800, route, ep,
+                if (probe->ConnectPeer(tok, proto::PeerRole::Host, candJson.c_str(), 2800, route, ep,
                                        fromRelay ? 0 : fromRoute) &&
                     !m_Closed.load(std::memory_order_acquire) &&
                     GetTransportRoute() == fromRoute)
@@ -4431,7 +4597,7 @@ namespace osmium
 
     void OsmiumTransport::ClientUpgradeLoop()
     {
-        constexpr uint16_t kMaxUpgradeRounds = 6;
+        constexpr uint16_t kMaxUpgradeRounds = 12;
         for (uint16_t roundId = 1; roundId <= kMaxUpgradeRounds; ++roundId)
         {
             int32_t fromRoute;
@@ -4443,7 +4609,22 @@ namespace osmium
                 std::unique_lock<std::mutex> lock(m_UpgradeMutex);
                 fromRoute = GetTransportRoute();
                 fromRelay = fromRoute == static_cast<int32_t>(TransportRoute::CloudRelay);
-                waitMs = (roundId == 1) ? m_UpgradeInitialDelayMs : m_UpgradeIntervalMs;
+                if (roundId == 1)
+                {
+                    waitMs = m_UpgradeInitialDelayMs;
+                }
+                else if (roundId <= 4)
+                {
+                    waitMs = (std::min)(m_UpgradeIntervalMs, 8000);
+                }
+                else if (roundId <= 8)
+                {
+                    waitMs = m_UpgradeIntervalMs;
+                }
+                else
+                {
+                    waitMs = (std::max)(m_UpgradeIntervalMs, 30000);
+                }
                 auto stopped = [this, fromRoute]
                 {
                     return m_UpgradeStop || m_UpgradeDeclined || m_Closed.load(std::memory_order_acquire) ||
@@ -4503,7 +4684,7 @@ namespace osmium
             bool gotAnswer = false;
             {
                 std::unique_lock<std::mutex> lock(m_UpgradeMutex);
-                m_UpgradeCv.wait_for(lock, std::chrono::milliseconds(fromRelay ? 3000 : 1700), [this, roundId, fromRoute]
+                m_UpgradeCv.wait_for(lock, std::chrono::milliseconds(fromRelay ? 3500 : 1700), [this, roundId, fromRoute]
                 {
                     return m_UpgradeStop || m_UpgradeDeclined || m_Closed.load(std::memory_order_acquire) ||
                         GetTransportRoute() != fromRoute ||
@@ -4524,7 +4705,7 @@ namespace osmium
             {
                 int32_t route = 0;
                 std::string ep;
-                if (probe->ConnectPeer(probeToken, proto::PeerRole::Client, hostCands.c_str(), 1800, route, ep,
+                if (probe->ConnectPeer(probeToken, proto::PeerRole::Client, hostCands.c_str(), 2800, route, ep,
                                        fromRelay ? 0 : fromRoute) &&
                     !m_Closed.load(std::memory_order_acquire) &&
                     GetTransportRoute() == fromRoute)

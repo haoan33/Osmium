@@ -1041,6 +1041,35 @@ extern "C"
         return static_cast<MobileTransport*>(transport)->GetRoute();
     }
 
+    int32_t OsmiumMobile_RefreshTransportCandidates(
+        void* transport,
+        const char* stunHost,
+        uint16_t stunPort,
+        char* outCandidatesJson,
+        int32_t jsonCap)
+    {
+        if (!transport) return 0;
+        std::string json;
+        if (!static_cast<MobileTransport*>(transport)->RefreshCandidates(stunHost, stunPort, json))
+        {
+            return 0;
+        }
+        if (outCandidatesJson && jsonCap > 0)
+        {
+            std::strncpy(outCandidatesJson, json.c_str(), static_cast<size_t>(jsonCap - 1));
+            outCandidatesJson[jsonCap - 1] = '\0';
+        }
+        return 1;
+    }
+
+    void OsmiumMobile_AddTransportPeerCandidates(
+        void* transport,
+        const char* candidatesJson)
+    {
+        if (!transport || !candidatesJson || !*candidatesJson) return;
+        static_cast<MobileTransport*>(transport)->AddPeerCandidates(candidatesJson);
+    }
+
     int32_t OsmiumMobile_ConnectPeerP2P(
         void* transport,
         const uint8_t* sessionToken16,

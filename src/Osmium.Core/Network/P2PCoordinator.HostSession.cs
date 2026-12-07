@@ -176,8 +176,30 @@ public sealed partial class P2PCoordinator : IDisposable
                 rtc.AddRemoteIceCandidate(ice.Candidate, ice.SdpMid, ice.SdpMLineIndex);
             }
 
+            var trickleLock = new object();
+            bool trickleDisposed = false;
+
+            void OnCandidateTrickle(CandidateTrickleEventArgs t)
+            {
+                if (t.SessionId != args.SessionId || string.IsNullOrWhiteSpace(t.CandidateJson)) return;
+                lock (trickleLock)
+                {
+                    if (trickleDisposed) return;
+                    if (string.Equals(t.Channel, "audio", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (audioTransport != IntPtr.Zero)
+                            NativeMethods.Osmium_AddTransportPeerCandidates(audioTransport, t.CandidateJson);
+                    }
+                    else if (transport != IntPtr.Zero)
+                    {
+                        NativeMethods.Osmium_AddTransportPeerCandidates(transport, t.CandidateJson);
+                    }
+                }
+            }
+
             _signaling.ConnectAuthReceived += OnAuth;
             _signaling.BridgeReady += OnBridgeReady;
+            _signaling.CandidateTrickleReceived += OnCandidateTrickle;
             _signaling.RelayFallbackReceived += OnRelayFallback;
             _signaling.WebRtcOfferReceived += OnWebRtcOffer;
             _signaling.WebRtcIceReceived += OnWebRtcIce;
@@ -703,6 +725,12 @@ public sealed partial class P2PCoordinator : IDisposable
                         {
                             if (attempt > 1)
                             {
+                                string? refreshed = await Task.Run(
+                                    () => RefreshTransportCandidates(transport, stunHost, stunPort));
+                                if (!string.IsNullOrWhiteSpace(refreshed) && refreshed != "[]")
+                                {
+                                    localCandidatesJson = refreshed;
+                                }
                                 try
                                 {
                                     await _signaling.SendBridgeCandidatesAsync(args.SessionId, localCandidatesJson,
@@ -1299,9 +1327,11 @@ public sealed partial class P2PCoordinator : IDisposable
             {
                 _signaling.ConnectAuthReceived -= OnAuth;
                 _signaling.BridgeReady -= OnBridgeReady;
+                _signaling.CandidateTrickleReceived -= OnCandidateTrickle;
                 _signaling.RelayFallbackReceived -= OnRelayFallback;
                 _signaling.WebRtcOfferReceived -= OnWebRtcOffer;
                 _signaling.WebRtcIceReceived -= OnWebRtcIce;
+                lock (trickleLock) { trickleDisposed = true; }
                 if (aesKey != null) CryptographicOperations.ZeroMemory(aesKey);
                 if (chatAesKey != null) CryptographicOperations.ZeroMemory(chatAesKey);
                 CryptographicOperations.ZeroMemory(tempTag);

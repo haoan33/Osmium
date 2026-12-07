@@ -311,6 +311,17 @@ OSMIUM_API void Osmium_SetTransportPunchHint(
 OSMIUM_API void Osmium_CloseTransport(void* transport);
 OSMIUM_API void Osmium_DestroyTransport(void* transport);
 
+OSMIUM_API int32_t Osmium_RefreshTransportCandidates(
+    void* transport,
+    const char* stunHost,
+    uint16_t stunPort,
+    char* outLocalCandidatesJson,
+    int32_t jsonBufLen);
+
+OSMIUM_API void Osmium_AddTransportPeerCandidates(
+    void* transport,
+    const char* candidatesJson);
+
 OSMIUM_API int32_t Osmium_ConnectPeerP2P(
     void* transport,
     const uint8_t* sessionToken16,

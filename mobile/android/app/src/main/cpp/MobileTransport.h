@@ -60,6 +60,13 @@ namespace osmium::mobile
             std::string& outCandidatesJson,
             bool probeStun = true);
 
+        bool RefreshCandidates(
+            const char* stunHost,
+            uint16_t stunPort,
+            std::string& outCandidatesJson);
+
+        void AddPeerCandidates(const char* candidatesJson);
+
         bool ConnectPeerP2P(
             const uint8_t sessionToken[16],
             const char* peerCandidatesJson,
@@ -211,6 +218,9 @@ namespace osmium::mobile
         uint32_t m_SweepHintIp = 0;
         uint16_t m_SweepHintPort1 = 0;
         uint16_t m_SweepHintPort2 = 0;
+        std::mutex m_TrickleMutex;
+        std::vector<CandidateEndpoint> m_PendingTrickleCandidates;
+        std::atomic<bool> m_HasTrickleCandidates{false};
         sockaddr_storage m_PeerAddr{};
         socklen_t m_PeerAddrLen = 0;
         std::mutex m_PeerAddrMutex; // guards m_PeerAddr against migration while unconnected

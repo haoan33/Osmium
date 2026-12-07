@@ -145,29 +145,29 @@ int main()
           hardHardPba4k.sweepPortsPerSocket == kHardSymPortsPba4k &&
           hardHardPba4k.sweepPortsPerSocketRetry == kHardSymPortsPba4kRetry);
     CHECK((hardHardPba4k.extraSockets + 1) *
-              (hardHardPba4k.sweepPortsPerSocket + hardHardPba4k.sweepPortsPerSocketRetry) <= 3000);
+              (hardHardPba4k.sweepPortsPerSocket + hardHardPba4k.sweepPortsPerSocketRetry) <= 4000);
 
     auto hardHardPba1k = PlanPunch(tightHardObs, NatKind::SymHard, 0, 25500, 25100);
     CHECK(hardHardPba1k.mode == PunchMode::SymToSymHard &&
           hardHardPba1k.extraSockets == kHardSymSocketsPba1k &&
           (hardHardPba1k.extraSockets + 1) *
-              (hardHardPba1k.sweepPortsPerSocket + hardHardPba1k.sweepPortsPerSocketRetry) <= 1800);
+              (hardHardPba1k.sweepPortsPerSocket + hardHardPba1k.sweepPortsPerSocketRetry) <= 3000);
 
     auto hardHardWide = PlanPunch(wideHardObs, NatKind::SymHard, 0, 45000, 12000);
     CHECK(hardHardWide.mode == PunchMode::SymToSymHard &&
           hardHardWide.extraSockets == kHardSymSocketsWide &&
-          hardHardWide.sweepPortsPerSocketRetry == 0 &&
-          (hardHardWide.extraSockets + 1) * hardHardWide.sweepPortsPerSocket <= 350);
+          hardHardWide.sweepPortsPerSocketRetry == kHardSymPortsWideRetry &&
+          (hardHardWide.extraSockets + 1) * hardHardWide.sweepPortsPerSocket <= 1600);
 
     auto hardHardConservative = PlanPunch(tightHardObs, NatKind::SymHard, 0, 26000, 25100,
                                           PunchBudgetProfile::Conservative);
     CHECK(hardHardConservative.mode == PunchMode::SymToSymHard &&
           hardHardConservative.extraSockets == kHardSymSocketsConservative &&
           (hardHardConservative.extraSockets + 1) *
-              (hardHardConservative.sweepPortsPerSocket + hardHardConservative.sweepPortsPerSocketRetry) <= 800);
+              (hardHardConservative.sweepPortsPerSocket + hardHardConservative.sweepPortsPerSocketRetry) <= 1200);
 
     auto hardEasy = PlanPunch(NatInfo{NatKind::SymHard}, NatKind::SymEasy, -1, 9000);
-    CHECK(hardEasy.mode == PunchMode::SymToSymHard && hardEasy.extraSockets <= 32 &&
+    CHECK(hardEasy.mode == PunchMode::SymToSymHard && hardEasy.extraSockets <= 48 &&
           hardEasy.sweepPorts && hardEasy.sprayPeerPorts);
     CHECK(!hardEasy.peerPorts.empty() && hardEasy.peerPorts.front() == 8999);
 

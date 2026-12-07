@@ -441,6 +441,14 @@ public sealed class BridgeReadyEventArgs : EventArgs
     }
 }
 
+public sealed class CandidateTrickleEventArgs : EventArgs
+{
+    public required string SessionId { get; init; }
+    public string FromDeviceId { get; init; } = string.Empty;
+    public string Channel { get; init; } = "video";
+    public required string CandidateJson { get; init; }
+}
+
 public sealed class ChatSignalEventArgs : EventArgs
 {
     public required string SessionId
@@ -961,6 +969,7 @@ public sealed partial class SignalingClient : IDisposable
     public event Action<ConnectAuthEventArgs>? ConnectAuthReceived;
     public event Action<ConnectAuthVerifiedEventArgs>? ConnectAuthVerified;
     public event Action<BridgeReadyEventArgs>? BridgeReady;
+    public event Action<CandidateTrickleEventArgs>? CandidateTrickleReceived;
     public event Action<ChatSignalEventArgs>? ChatSignalReceived;
     public event Action<ExtendedDisplayInviteReplyEventArgs>? ExtendedDisplayInviteReplyReceived;
     public event Action<IReadOnlyList<ServerAnnouncement>>? AnnouncementsPushed;
