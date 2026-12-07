@@ -129,6 +129,7 @@ int main()
 
     
     CHECK(ClassifyPortCluster(25100, 25500) == PeerPortCluster::TightPba1k);
+    CHECK(ClassifyPortCluster(8067, 8198) == PeerPortCluster::TightPba1k);
     CHECK(ClassifyPortCluster(25100, 26500) == PeerPortCluster::MediumPba4k);
     CHECK(ClassifyPortCluster(12000, 45000) == PeerPortCluster::Wide);
     CHECK(ClassifyPortCluster(25100, 0) == PeerPortCluster::Unknown);
@@ -223,6 +224,16 @@ int main()
     {
         CHECK(p >= 62464 && p <= 62719);
     }
+    PortSweep crossBoundarySweep(8067, 8198);
+    std::vector<uint16_t> batchCross;
+    crossBoundarySweep.Take(256, batchCross);
+    for (uint16_t p : batchCross)
+    {
+        CHECK(p >= 7971 && p <= 8294);
+    }
+    auto retryUnknown = PlanPunch(inc, NatKind::Unknown, 0, 8000, 0, PunchBudgetProfile::Balanced, false, 2);
+    CHECK(retryUnknown.mode == PunchMode::SymToCone_SymSide && retryUnknown.sweepPorts &&
+          retryUnknown.sweepPortsPerSocketRetry > 0);
     std::set<uint16_t> seenPba(batch.begin(), batch.end());
     for (int i = 1; i < 64512 / 512; ++i)
     {

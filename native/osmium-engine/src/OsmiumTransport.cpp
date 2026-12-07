@@ -1096,13 +1096,13 @@ namespace osmium
 
         const uint64_t deadline = NowMillis() + 1800ULL;
         size_t wave0Sent = 0;
-        for (size_t i = 0; i < stunTargets.size() && wave0Sent < 4; ++i)
+        for (size_t i = 0; i < stunTargets.size() && wave0Sent < 6; ++i)
         {
             if (!stunTargets[i].resolved) continue;
             sendStunTo(i, 0);
             ++wave0Sent;
         }
-        waitStunReply((std::min)(NowMillis() + 420ULL, deadline), 3, true);
+        waitStunReply((std::min)(NowMillis() + 450ULL, deadline), 3, true);
 
 
         if (natObs.size() < 3 &&
@@ -1602,8 +1602,7 @@ namespace osmium
         const bool likelySameLan =
             serverSamePublic ||
             samePublicIp ||
-            (sameLanSubnet && !knownDifferentPublicIp) ||
-            (hasRealLan && (m_LocalPublicIps.empty() || peerPublicIps.empty()));
+            (sameLanSubnet && !knownDifferentPublicIp);
 
 
         if (attempt == 1)
@@ -1640,7 +1639,7 @@ namespace osmium
                 (peerSrflxPort != 0 && peerSrflxPort != effectivePeerBase) ? peerSrflxPort : 0;
             plan = peerPublicIp != 0
                        ? natpunch::PlanPunch(m_LocalNat, peerNat, peerNatDelta, effectivePeerBase,
-                                             effectivePeerAlt, budgetProfile, peerPortPreserving)
+                                             effectivePeerAlt, budgetProfile, peerPortPreserving, attempt)
                        : natpunch::PunchPlan{};
             sweepBudget = natpunch::SweepPortsForAttempt(plan, attempt);
             if (!plan.IsDefault() && plan.sweepPorts && sweepBudget > 0)
@@ -1652,7 +1651,7 @@ namespace osmium
                     m_SweepHintIp != peerPublicIp || m_SweepHintPort1 != h1 || m_SweepHintPort2 != h2;
                 if (needFreshSweep)
                 {
-                    if (plan.mode == natpunch::PunchMode::BothEasySym)
+                    if (!plan.peerPorts.empty())
                     {
                         m_PortSweep = std::make_unique<natpunch::PortSweep>(h1, h2, plan.peerPorts);
                     }
@@ -2058,6 +2057,29 @@ namespace osmium
                                 for (int b = 0; b < burst; ++b)
                                 {
                                     RawSendTo(xs, ep.addr, ep.addrLen, punchPkt, sizeof(punchPkt));
+                                }
+                            }
+                        }
+                    }
+                    if (plan.sweepPorts && !sweepCapped && sweepBudget > 0 && m_PortSweep &&
+                        planElapsed >= sweepStart)
+                    {
+                        const uint64_t sweepElapsed = planElapsed - sweepStart;
+                        const int due = natpunch::SweepProbesDue(
+                            sweepElapsed, sweepBudget, plan.sweepSpreadMs) - sweepSent;
+                        if (due > 0)
+                        {
+                            sweepSent += due;
+                            for (SOCKET xs : punchSocks)
+                            {
+                                m_PortSweep->Take(static_cast<size_t>(due), sweepBatch);
+                                for (uint16_t port : sweepBatch)
+                                {
+                                    sprayDst4->sin_port = htons(port);
+                                    if (!RawSendTo(xs, sprayDst, sizeof(sockaddr_in), punchPkt, sizeof(punchPkt)))
+                                    {
+                                        ++sweepTxFailCount;
+                                    }
                                 }
                             }
                         }
@@ -4684,7 +4706,7 @@ namespace osmium
             bool gotAnswer = false;
             {
                 std::unique_lock<std::mutex> lock(m_UpgradeMutex);
-                m_UpgradeCv.wait_for(lock, std::chrono::milliseconds(fromRelay ? 3500 : 1700), [this, roundId, fromRoute]
+                m_UpgradeCv.wait_for(lock, std::chrono::milliseconds(fromRelay ? 5500 : 1700), [this, roundId, fromRoute]
                 {
                     return m_UpgradeStop || m_UpgradeDeclined || m_Closed.load(std::memory_order_acquire) ||
                         GetTransportRoute() != fromRoute ||

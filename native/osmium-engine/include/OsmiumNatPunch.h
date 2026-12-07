@@ -50,7 +50,7 @@ namespace osmium::natpunch
     {
         if (h1 < 1024 || h2 < 1024 || h1 == h2) return PeerPortCluster::Unknown;
         const int diff = std::abs(static_cast<int>(h1) - static_cast<int>(h2));
-        if (diff <= 1024 && (h1 >> 10) == (h2 >> 10)) return PeerPortCluster::TightPba1k;
+        if (diff <= 512 || (diff <= 1024 && (h1 >> 10) == (h2 >> 10))) return PeerPortCluster::TightPba1k;
         if (diff <= 4096) return PeerPortCluster::MediumPba4k;
         return PeerPortCluster::Wide;
     }
@@ -657,7 +657,8 @@ namespace osmium::natpunch
         uint16_t peerBasePort,
         uint16_t peerAltPort = 0,
         PunchBudgetProfile profile = PunchBudgetProfile::Balanced,
-        bool peerPortPreserving = false)
+        bool peerPortPreserving = false,
+        int attempt = 1)
     {
         auto isSym = [](NatKind k) { return k == NatKind::SymEasy || k == NatKind::SymHard; };
         const bool localSym = isSym(local.kind);
@@ -723,7 +724,21 @@ namespace osmium::natpunch
             plan.extraSockets = localTightPba
                                     ? (conservative ? kSymToConeSocketsPbaConservative : kSymToConeSocketsPba)
                                     : (conservative ? kSymToConeSocketsConservative : kSymToConeSockets);
-            plan.sweepPorts = false;
+            if (peerKind == NatKind::Unknown && attempt >= 2)
+            {
+                // Unknown peer may be symmetric behind an external WiFi whose STUN probe failed;
+                // retry with a focused neighbor sweep instead of repeating a blind 1-port spray.
+                plan.extraSockets = (std::min)(plan.extraSockets, conservative ? 24 : 32);
+                plan.sweepPorts = true;
+                plan.sweepPortsPerSocket = conservative ? 12 : 16;
+                plan.sweepPortsPerSocketRetry = plan.sweepPortsPerSocket;
+                plan.sweepSpreadMs = 1400;
+                plan.sweepDelayMs = 0;
+            }
+            else
+            {
+                plan.sweepPorts = false;
+            }
             plan.minTimeoutMs = 2600;
             return plan;
         }
@@ -792,7 +807,7 @@ namespace osmium::natpunch
             if (peerKind == NatKind::SymEasy && peerDelta != 0 && peerBasePort != 0)
             {
                 plan.extraSockets = conservative ? 24 : 48;
-                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 140 : 240, 12);
+                plan.peerPorts = PredictWindow(peerBasePort, peerDelta, conservative ? 80 : 96, 8);
                 plan.sprayPeerPorts = true;
                 plan.sweepDelayMs = 250;
                 plan.sweepPortsPerSocket = conservative ? 20 : 32;
@@ -951,12 +966,28 @@ namespace osmium::natpunch
                     const uint16_t blkLo = static_cast<uint16_t>(hintPort1 & ~4095u);
                     appendRange(blkLo, static_cast<uint16_t>(blkLo + 4095u));
                 }
+                const uint16_t minH = (std::min)(hintPort1, hintPort2);
+                const uint16_t maxH = (std::max)(hintPort1, hintPort2);
+                if (diff <= 256)
+                {
+                    // Search tightly around [minH, maxH] first even if hints straddle a power-of-2 boundary.
+                    const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 96);
+                    const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 96);
+                    appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
+                }
+                if (diff <= 1024)
+                {
+                    const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 256);
+                    const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 256);
+                    appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
+                    const int lo1k = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 1024);
+                    const int hi1k = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 1024);
+                    appendRange(static_cast<uint16_t>(lo1k), static_cast<uint16_t>(hi1k));
+                }
                 if (diff <= 4096)
                 {
-                    const int lo = (std::max)(static_cast<int>(kMinPort),
-                                              static_cast<int>((std::min)(hintPort1, hintPort2)) - 2048);
-                    const int hi = (std::min)(static_cast<int>(kMaxPort),
-                                              static_cast<int>((std::max)(hintPort1, hintPort2)) + 2048);
+                    const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(minH) - 2048);
+                    const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(maxH) + 2048);
                     appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
                 }
                 else
@@ -969,6 +1000,9 @@ namespace osmium::natpunch
             }
             else if (hasH1 && !hasH2)
             {
+                const int loTight = (std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 192);
+                const int hiTight = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 192);
+                appendRange(static_cast<uint16_t>(loTight), static_cast<uint16_t>(hiTight));
                 const int lo = (std::max)(static_cast<int>(kMinPort), static_cast<int>(hintPort1) - 1024);
                 const int hi = (std::min)(static_cast<int>(kMaxPort), static_cast<int>(hintPort1) + 1024);
                 appendRange(static_cast<uint16_t>(lo), static_cast<uint16_t>(hi));
@@ -1024,19 +1058,24 @@ namespace osmium::natpunch
     class PredictedPortProbes
     {
     public:
-        static constexpr int kDurationMs = 400;
+        static constexpr int kDurationMs = 760;
 
         template <typename Send>
         void SendDue(const std::vector<uint16_t>& ports, uint64_t elapsedMs, Send send)
         {
             const int count = static_cast<int>(ports.size());
             if (count == 0) return;
-            constexpr int waveIntervalMs = 220;
-            constexpr int waveSpreadMs = 180;
-            constexpr int maxPerPoll = 16;
-            int due = SweepProbesDue(elapsedMs, count, waveSpreadMs);
-            if (elapsedMs >= waveIntervalMs)
-                due = count + SweepProbesDue(elapsedMs - waveIntervalMs, count, waveSpreadMs);
+            constexpr int waveIntervalMs = 190;
+            constexpr int waveSpreadMs = 150;
+            constexpr int maxWaves = 4;
+            constexpr int maxPerPoll = 24;
+            int due = 0;
+            for (int w = 0; w < maxWaves; ++w)
+            {
+                const uint64_t waveStart = static_cast<uint64_t>(w) * waveIntervalMs;
+                if (elapsedMs < waveStart) break;
+                due += SweepProbesDue(elapsedMs - waveStart, count, waveSpreadMs);
+            }
             const int end = (std::min)(due, m_Sent + maxPerPoll);
             while (m_Sent < end)
             {
