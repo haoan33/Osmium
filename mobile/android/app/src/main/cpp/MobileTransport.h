@@ -48,6 +48,15 @@ namespace osmium::mobile
     class MobileTransport
     {
     public:
+        struct AndroidInterfaceNetworkInfo
+        {
+            std::string ifName;
+            uint64_t netHandle = 0;
+            bool isWifiOrWired = false;
+            bool isCellular = false;
+        };
+        static void SetAndroidInterfaceNetworks(std::vector<AndroidInterfaceNetworkInfo> infos);
+
         MobileTransport();
         ~MobileTransport();
 
@@ -157,6 +166,8 @@ namespace osmium::mobile
         {
             int sock = -1;
             uint16_t port = 0;
+            bool isWifiOrWired = false;
+            bool isCellular = false;
         };
 
         proto::PeerRole RemoteRole() const
@@ -218,6 +229,7 @@ namespace osmium::mobile
         int32_t m_PunchAttemptCount = 0;
         natpunch::NatInfo m_LocalNat;
         bool m_HasPublicV6 = false;
+        bool m_HasWifiOrWiredNet = false;
         std::vector<uint32_t> m_LocalLanIps;
         std::vector<uint32_t> m_LocalPublicIps;
         std::vector<int> m_ExtraSocks; // symmetric-NAT punch sockets, kept across attempts

@@ -7,6 +7,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -48,6 +53,42 @@ class MainActivity : FlutterActivity() {
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
     private var activityResumed = false
     private var preferredRefreshRateFps = 0
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun syncAndroidNetworksToNative() {
+        val bridge = surfaceBridge ?: return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            @Suppress("DEPRECATION")
+            val networks = cm.allNetworks
+            val ifNames = ArrayList<String>(networks.size)
+            val handles = ArrayList<Long>(networks.size)
+            val wifis = ArrayList<Boolean>(networks.size)
+            val cells = ArrayList<Boolean>(networks.size)
+            for (net in networks) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                val lp = cm.getLinkProperties(net) ?: continue
+                val ifName = lp.interfaceName?.trim().orEmpty()
+                if (ifName.isEmpty()) continue
+                val isWifiOrWired =
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                if (!isWifiOrWired && !isCellular) continue
+                ifNames.add(ifName)
+                handles.add(net.networkHandle)
+                wifis.add(isWifiOrWired)
+                cells.add(isCellular)
+            }
+            bridge.updateAndroidNetworks(
+                ifNames.toTypedArray(),
+                handles.toLongArray(),
+                wifis.toBooleanArray(),
+                cells.toBooleanArray()
+            )
+        } catch (_: Exception) {
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,6 +185,28 @@ class MainActivity : FlutterActivity() {
             runOnUiThread {
                 inputBridge.emitSurfaceChanged(handleId)
             }
+        }
+        syncAndroidNetworksToNative()
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null && networkCallback == null) {
+                val req = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    .build()
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = syncAndroidNetworksToNative()
+                    override fun onLost(network: Network) = syncAndroidNetworksToNative()
+                    override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                        syncAndroidNetworksToNative()
+                    override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) =
+                        syncAndroidNetworksToNative()
+                }
+                cm.registerNetworkCallback(req, cb)
+                networkCallback = cb
+            }
+        } catch (_: Exception) {
         }
         ExternalKeyboardBridge.attachInputBridge(inputBridge)
 
@@ -477,6 +540,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncAndroidNetworksToNative()
         activityResumed = true
         surfaceBridge?.setActivityResumed(true)
         ExternalKeyboardBridge.setActivityResumed(true, hasWindowFocus())
@@ -763,6 +827,15 @@ class MainActivity : FlutterActivity() {
         chatAudioBridge.destroy()
         setLowLatencyWifiLock(false)
         lowLatencyWifiLock = null
+        try {
+            val cb = networkCallback
+            networkCallback = null
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(cb)
+            }
+        } catch (_: Exception) {
+        }
         avatarExecutor.shutdownNow()
         surfaceBridge?.destroySurface()
         super.onDestroy()

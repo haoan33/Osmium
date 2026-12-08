@@ -3712,19 +3712,15 @@ namespace osmium
 
 
         m_UdpConnected.store(false, std::memory_order_release);
-        sockaddr_storage none{};
-        int noneLen = 0;
-        {
-            std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
-            none.ss_family = m_PeerDirectAddr.ss_family;
-            noneLen = m_PeerDirectAddrLen;
-        }
-        connect(sock, reinterpret_cast<const sockaddr*>(&none), noneLen);
+        sockaddr none{};
+        none.sa_family = AF_UNSPEC;
+        connect(sock, &none, sizeof(none));
         OSM_LOG_WARN("OsmiumTransport peer silent for %llums; direct path open for migration", nowMs - lastMs);
     }
 
     void OsmiumTransport::AdoptPeerAddress(SOCKET sock, const sockaddr_storage& from, int fromLen, bool allowChange)
     {
+        (void)sock;
         if (fromLen <= 0) return;
         std::string oldEp;
         std::string newEp;
@@ -3732,29 +3728,20 @@ namespace osmium
         {
             std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
             if (from.ss_family != m_PeerDirectAddr.ss_family) return;
+            // Keep Windows UDP sockets unconnected so kernel 4-tuple state never drops
+            // packets after client NAT/interface migration (AF_UNSPEC unbind is unreliable on Winsock IPv6).
+            if (IsSameAddr(m_PeerDirectAddr, from)) return;
+            if (!allowChange) return;
             oldEp = SockAddrToString(m_PeerDirectAddr);
             newEp = SockAddrToString(from);
-            changed = (oldEp != newEp);
-
-            if (changed && !allowChange) return;
-            if (changed)
-            {
-                m_PeerDirectAddr = from;
-                m_PeerDirectAddrLen = fromLen;
-            }
-        }
-        if (connect(sock, reinterpret_cast<const sockaddr*>(&from), fromLen) == 0)
-        {
-            m_UdpConnected.store(true, std::memory_order_release);
+            changed = true;
+            m_PeerDirectAddr = from;
+            m_PeerDirectAddrLen = fromLen;
         }
         if (changed)
         {
             m_PathMigrations.fetch_add(1, std::memory_order_relaxed);
             OSM_LOG_INFO("OsmiumTransport peer path migrated %s -> %s", oldEp.c_str(), newEp.c_str());
-        }
-        else
-        {
-            OSM_LOG_INFO("OsmiumTransport peer %s reachable again; direct path re-associated", newEp.c_str());
         }
     }
 
@@ -3993,7 +3980,7 @@ namespace osmium
             {
                 if (m_ActiveSock.load(std::memory_order_acquire) != activeSock) return 0;
                 m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
-                if (!udpConn && !m_UdpConnected.load(std::memory_order_acquire))
+                if (!udpConn)
                 {
                     AdoptPeerAddress(activeSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
                 }

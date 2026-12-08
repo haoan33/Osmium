@@ -25,6 +25,21 @@ class VideoSurfaceBridge(
 
     private external fun nativeRegisterSurface(surface: Surface): Long
     private external fun nativeUnregisterSurface(handleId: Long)
+    private external fun nativeUpdateAndroidNetworks(
+        ifNames: Array<String>,
+        netHandles: LongArray,
+        wifiFlags: BooleanArray,
+        cellularFlags: BooleanArray
+    )
+
+    fun updateAndroidNetworks(
+        ifNames: Array<String>,
+        netHandles: LongArray,
+        wifiFlags: BooleanArray,
+        cellularFlags: BooleanArray
+    ) {
+        nativeUpdateAndroidNetworks(ifNames, netHandles, wifiFlags, cellularFlags)
+    }
 
     fun setTargetFrameRate(fps: Int) {
         targetFrameRateHz = if (fps > 0) fps.coerceIn(30, 240).toFloat() else 0f

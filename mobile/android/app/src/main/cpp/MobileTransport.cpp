@@ -1,6 +1,9 @@
 #include "MobileTransport.h"
 
 #include <android/log.h>
+#if defined(__ANDROID__)
+#include <android/multinetwork.h>
+#endif
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
@@ -28,6 +31,49 @@ namespace osmium::mobile
 {
     namespace
     {
+        std::mutex g_AndroidNetMutex;
+        std::vector<MobileTransport::AndroidInterfaceNetworkInfo> g_AndroidInterfaceNetworks;
+
+        std::vector<MobileTransport::AndroidInterfaceNetworkInfo> GetAndroidInterfaceNetworksSnapshot()
+        {
+            std::lock_guard<std::mutex> lock(g_AndroidNetMutex);
+            return g_AndroidInterfaceNetworks;
+        }
+
+        const MobileTransport::AndroidInterfaceNetworkInfo* FindAndroidInterfaceNetwork(
+            const std::vector<MobileTransport::AndroidInterfaceNetworkInfo>& list,
+            const std::string& ifName)
+        {
+            if (ifName.empty()) return nullptr;
+            for (const auto& item : list)
+            {
+                if (item.ifName == ifName) return &item;
+            }
+            return nullptr;
+        }
+
+        bool IsCellularIfaceName(const char* rawName)
+        {
+            if (!rawName || !*rawName) return false;
+            std::string name(rawName);
+            for (char& ch : name)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return name.rfind("ovnet", 0) == 0 || name.rfind("rmnet", 0) == 0 ||
+                   name.rfind("ccmni", 0) == 0 || name.rfind("pdp", 0) == 0 ||
+                   name.rfind("wwan", 0) == 0 || name.rfind("clat", 0) == 0;
+        }
+
+        bool BindSocketToAndroidNetwork(int sock, uint64_t netHandle)
+        {
+            if (sock < 0 || netHandle == 0) return false;
+#if defined(__ANDROID__)
+            return android_setsocknetwork(static_cast<net_handle_t>(netHandle), sock) == 0;
+#else
+            return false;
+#endif
+        }
         uint64_t ReadWireSequence(const uint8_t* wire)
         {
             const auto* header = reinterpret_cast<const proto::EncryptedFrameHeader*>(wire);
@@ -159,6 +205,12 @@ namespace osmium::mobile
             uint64_t t = NowMicros();
             std::memcpy(m_NoncePrefix, &t, sizeof(m_NoncePrefix));
         }
+    }
+
+    void MobileTransport::SetAndroidInterfaceNetworks(std::vector<AndroidInterfaceNetworkInfo> infos)
+    {
+        std::lock_guard<std::mutex> lock(g_AndroidNetMutex);
+        g_AndroidInterfaceNetworks = std::move(infos);
     }
 
     MobileTransport::~MobileTransport()
@@ -398,6 +450,9 @@ namespace osmium::mobile
         m_LocalLanIps.clear();
         m_LocalPublicIps.clear();
         m_HasPublicV6 = false;
+        m_HasWifiOrWiredNet = false;
+        const auto androidNetworks = GetAndroidInterfaceNetworksSnapshot();
+        uint64_t wifiNetHandle = 0;
 
         auto appendUnique = [](std::vector<CandidateEndpoint>& dst, const CandidateEndpoint& ep)
         {
@@ -418,6 +473,17 @@ namespace osmium::mobile
                 if (!ifa->ifa_addr) continue;
                 if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;
                 if (natpunch::IsLocalProxyAdapterText(ifa->ifa_name)) continue;
+
+                const std::string activeIfName = ifa->ifa_name ? ifa->ifa_name : "";
+                const auto* activeNetInfo = FindAndroidInterfaceNetwork(androidNetworks, activeIfName);
+                if (isWifiOrWiredIface(ifa->ifa_name) || (activeNetInfo && activeNetInfo->isWifiOrWired))
+                {
+                    m_HasWifiOrWiredNet = true;
+                    if (wifiNetHandle == 0 && activeNetInfo && activeNetInfo->netHandle != 0)
+                    {
+                        wifiNetHandle = activeNetInfo->netHandle;
+                    }
+                }
 
                 if (ifa->ifa_addr->sa_family == AF_INET)
                 {
@@ -500,6 +566,24 @@ namespace osmium::mobile
             freeifaddrs(ifap);
         }
 
+        if (wifiNetHandle == 0)
+        {
+            for (const auto& info : androidNetworks)
+            {
+                if (info.isWifiOrWired && info.netHandle != 0)
+                {
+                    wifiNetHandle = info.netHandle;
+                    m_HasWifiOrWiredNet = true;
+                    break;
+                }
+            }
+        }
+        if (wifiNetHandle != 0)
+        {
+            if (m_Sock4 >= 0) BindSocketToAndroidNetwork(m_Sock4, wifiNetHandle);
+            if (m_Sock6 >= 0) BindSocketToAndroidNetwork(m_Sock6, wifiNetHandle);
+        }
+
         // Prioritize Wi-Fi / wired IPv6 interfaces before cellular so dual-stack devices keep Wi-Fi sockets first.
         std::stable_sort(pendingPub6.begin(), pendingPub6.end(),
                          [](const PendingPub6& a, const PendingPub6& b)
@@ -512,7 +596,14 @@ namespace osmium::mobile
         {
             if (pub6List.size() >= kMaxPub6Candidates) break;
 
+            const auto* netInfo = FindAndroidInterfaceNetwork(androidNetworks, entry.ifName);
+            const bool isWifiOrWired = entry.isWifiOrWired || (netInfo && netInfo->isWifiOrWired);
+            const bool isCellular = !isWifiOrWired &&
+                (IsCellularIfaceName(entry.ifName.c_str()) || (netInfo && netInfo->isCellular));
+            const uint64_t ifaceNetHandle = netInfo ? netInfo->netHandle : 0;
+
             uint16_t v6CandPort = m_LocalPort6;
+            bool openedBoundV6 = false;
             if (m_ExtraV6Socks.size() < kMaxPub6Candidates)
             {
                 int sv6 = ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
@@ -527,14 +618,25 @@ namespace osmium::mobile
                     bindExact.sin6_port = 0;
                     if (::bind(sv6, reinterpret_cast<const sockaddr*>(&bindExact), sizeof(bindExact)) == 0)
                     {
+                        bool networkPinOk = true;
+                        if (ifaceNetHandle != 0)
+                        {
+                            networkPinOk = BindSocketToAndroidNetwork(sv6, ifaceNetHandle);
+                        }
+                        else if (isCellular && m_HasWifiOrWiredNet)
+                        {
+                            networkPinOk = false;
+                        }
                         socklen_t bl = sizeof(bindExact);
-                        if (::getsockname(sv6, reinterpret_cast<sockaddr*>(&bindExact), &bl) == 0 &&
+                        if ((networkPinOk || !isCellular || !m_HasWifiOrWiredNet) &&
+                            ::getsockname(sv6, reinterpret_cast<sockaddr*>(&bindExact), &bl) == 0 &&
                             ntohs(bindExact.sin6_port) > 0)
                         {
                             int f = fcntl(sv6, F_GETFL, 0);
                             if (f >= 0) fcntl(sv6, F_SETFL, f | O_NONBLOCK);
                             v6CandPort = ntohs(bindExact.sin6_port);
-                            m_ExtraV6Socks.push_back(BoundV6Socket{sv6, v6CandPort});
+                            m_ExtraV6Socks.push_back(BoundV6Socket{sv6, v6CandPort, isWifiOrWired, isCellular});
+                            openedBoundV6 = true;
                         }
                         else
                         {
@@ -546,6 +648,13 @@ namespace osmium::mobile
                         ::close(sv6);
                     }
                 }
+            }
+
+            if (isCellular && m_HasWifiOrWiredNet && !openedBoundV6)
+            {
+                LOGW("Skipped unpinned cellular IPv6 iface=%s to avoid Wi-Fi/5G split routing",
+                     entry.ifName.c_str());
+                continue;
             }
 
             CandidateEndpoint ep;
@@ -1452,13 +1561,41 @@ namespace osmium::mobile
         natpunch::PunchBudgetProfile budgetProfile = natpunch::GetEffectivePunchProfile(tStart);
         natpunch::PunchPlan plan{};
         int sweepBudget = 0;
+        bool hasWifiOrWiredV6 = false;
+        for (const auto& bv : m_ExtraV6Socks)
+        {
+            if (bv.sock >= 0 && !bv.isCellular)
+            {
+                hasWifiOrWiredV6 = true;
+                break;
+            }
+        }
+        const bool hasNonCellularNet = hasWifiOrWiredV6 || m_HasWifiOrWiredNet || !m_LocalLanIps.empty();
+        constexpr uint64_t kCellularV6DelayMs = 350ULL;
+        auto isCellularV6Sock = [&](int s) -> bool
+        {
+            for (const auto& bv : m_ExtraV6Socks)
+            {
+                if (bv.sock == s) return bv.isCellular;
+            }
+            return false;
+        };
+
         const int32_t lanRank = RankForTier(1);
         const int32_t v6Rank = RankForTier(2);
         const int32_t v4Rank = RankForTier(3);
+        const int32_t cellularV6Rank = std::max(lanRank, std::max(v6Rank, v4Rank)) + 10;
+        auto EffectiveRank = [&](int tier, bool isCellular) -> int32_t
+        {
+            if (isCellular && hasNonCellularNet && tier == 2) return cellularV6Rank;
+            return RankForTier(tier);
+        };
+
         const bool lanPreferredOverOthers =
             IsTierAllowed(1) && hasRealLan && (lanRank < v6Rank) && (lanRank < v4Rank);
         const bool v6PreferredOverV4 =
-            IsTierAllowed(2) && hasTier2 && m_HasPublicV6 && (v6Rank < v4Rank);
+            IsTierAllowed(2) && hasTier2 && (hasWifiOrWiredV6 || (!hasNonCellularNet && m_HasPublicV6)) &&
+            (v6Rank < v4Rank);
         uint64_t tStartNonLan = (likelySameLan && lanPreferredOverOthers) ? 220ULL : 0ULL;
         int tStartPlan = (likelySameLan && lanPreferredOverOthers) ? 380 : (v6PreferredOverV4 ? 100 : 0);
         uint64_t sweepStart = 0;
@@ -1547,6 +1684,7 @@ namespace osmium::mobile
         bool planSocketsOpened = false;
         bool unknownNeighborSent = false;
         int bestTier = 99;
+        bool bestIsCellular = false;
         sockaddr_storage bestPeer{};
         socklen_t bestPeerLen = 0;
         int bestSock = -1;
@@ -1670,8 +1808,10 @@ namespace osmium::mobile
                     if (nc.addr.ss_family == AF_INET6 && m_Sock6 >= 0)
                     {
                         RawSendTo(m_Sock6, nc.addr, nc.addrLen, punchPkt, sizeof(punchPkt));
+                        const uint64_t trickleElapsed = NowMillis() - tStart;
                         for (const auto& bv : m_ExtraV6Socks)
                         {
+                            if (bv.isCellular && hasNonCellularNet && trickleElapsed < kCellularV6DelayMs) continue;
                             if (bv.sock >= 0) RawSendTo(bv.sock, nc.addr, nc.addrLen, punchPkt, sizeof(punchPkt));
                         }
                     }
@@ -1709,12 +1849,13 @@ namespace osmium::mobile
             if (lastBlastMs == 0 || now - lastBlastMs >= blastInterval)
             {
                 lastBlastMs = now;
+                const int32_t bestEffRank = EffectiveRank(bestTier, bestIsCellular);
                 for (const auto& cand : peerCandidates)
                 {
                     if (!IsTierAllowed(cand.tier)) continue;
                     if (cand.tier > 1 && elapsed < tStartNonLan) continue;
                     if (cand.tier == 2 && m_Sock6 < 0) continue;
-                    if (receivedAck && RankForTier(cand.tier) > RankForTier(bestTier)) continue;
+                    if (receivedAck && RankForTier(cand.tier) > bestEffRank) continue;
                     if (localNominated && cand.tier == bestTier) continue;
                     if (cand.addr.ss_family == AF_INET6)
                     {
@@ -1725,6 +1866,7 @@ namespace osmium::mobile
                         }
                         for (const auto& bv : m_ExtraV6Socks)
                         {
+                            if (bv.isCellular && hasNonCellularNet && elapsed < kCellularV6DelayMs) continue;
                             if (bv.sock >= 0)
                             {
                                 RawSendTo(bv.sock, cand.addr, cand.addrLen, punchPkt, sizeof(punchPkt));
@@ -2124,6 +2266,9 @@ namespace osmium::mobile
                                 if (IsSameAddr(c.addr, from)) { tier = c.tier; break; }
                             }
                             if (!IsTierAllowed(tier)) continue;
+                            const bool rxIsCellular = isCellularV6Sock(rs);
+                            const int32_t rxEffRank = EffectiveRank(tier, rxIsCellular);
+                            const int32_t curEffRank = EffectiveRank(bestTier, bestIsCellular);
                             const bool hasNominate =
                                 (type == proto::WireMsgType::PunchAck) &&
                                 ((buf[7] & natpunch::kPunchFlagNominate) != 0);
@@ -2131,6 +2276,7 @@ namespace osmium::mobile
                             if (!isController && hasNominate)
                             {
                                 bestTier = tier;
+                                bestIsCellular = rxIsCellular;
                                 bestPeer = from;
                                 bestPeerLen = fromLen;
                                 bestSock = rs;
@@ -2145,6 +2291,7 @@ namespace osmium::mobile
                                 (!localNominated || (rs == bestSock && IsSameAddr(from, bestPeer))))
                             {
                                 bestTier = tier;
+                                bestIsCellular = rxIsCellular;
                                 bestPeer = from;
                                 bestPeerLen = fromLen;
                                 bestSock = rs;
@@ -2158,9 +2305,10 @@ namespace osmium::mobile
                                 localNominated && rs == bestSock && IsSameAddr(from, bestPeer);
                             if (!replyNom) RawSendTo(rs, from, fromLen, punchAckPkt, sizeof(punchAckPkt));
 
-                            if (!receivedPunch || (!receivedAck && RankForTier(tier) < RankForTier(bestTier)))
+                            if (!receivedPunch || (!receivedAck && rxEffRank < curEffRank))
                             {
                                 bestTier = tier;
+                                bestIsCellular = rxIsCellular;
                                 bestPeer = from;
                                 bestPeerLen = fromLen;
                                 bestSock = rs;
@@ -2169,11 +2317,12 @@ namespace osmium::mobile
 
                             if (type == proto::WireMsgType::PunchAck)
                             {
-                                const bool upgraded = receivedAck && (RankForTier(tier) < RankForTier(bestTier));
+                                const bool upgraded = receivedAck && (rxEffRank < curEffRank);
                                 if (!receivedAck || upgraded)
                                 {
                                     receivedAck = true;
                                     bestTier = tier;
+                                    bestIsCellular = rxIsCellular;
                                     bestPeer = from;
                                     bestPeerLen = fromLen;
                                     bestSock = rs;
@@ -2190,16 +2339,18 @@ namespace osmium::mobile
                                     int32_t bestAvailableRank = 999;
                                     if (IsTierAllowed(1) && hasRealLan)
                                         bestAvailableRank = std::min(bestAvailableRank, lanRank);
-                                    if (IsTierAllowed(2) && hasTier2 && m_HasPublicV6)
+                                    if (IsTierAllowed(2) && hasTier2 && (hasWifiOrWiredV6 || (!hasNonCellularNet && m_HasPublicV6)))
                                         bestAvailableRank = std::min(bestAvailableRank, v6Rank);
                                     if (IsTierAllowed(3) && (!peerPublicEps.empty() || !plan.peerPorts.empty() || sweepBudget > 0))
                                         bestAvailableRank = std::min(bestAvailableRank, v4Rank);
-                                    const int32_t curRank = RankForTier(bestTier);
+                                    const int32_t curRank = EffectiveRank(bestTier, bestIsCellular);
                                     const bool waitForLan =
                                         (curRank > lanRank) && IsTierAllowed(1) && hasRealLan && likelySameLan && rxElapsed < 260ULL;
+                                    const bool waitForWifiOverCellular =
+                                        bestIsCellular && hasNonCellularNet && rxElapsed < 420ULL;
                                     const bool waitForBetterRank =
-                                        !waitForLan && (curRank > bestAvailableRank) && rxElapsed < 320ULL;
-                                    if (!waitForLan && !waitForBetterRank)
+                                        !waitForLan && (curRank > bestAvailableRank) && rxElapsed < 420ULL;
+                                    if (!waitForLan && !waitForWifiOverCellular && !waitForBetterRank)
                                     {
                                         beginNomination(rxNow);
                                     }
@@ -2207,8 +2358,8 @@ namespace osmium::mobile
                                     {
                                         upgradeWaitDeadline = waitForLan
                                             ? std::min(tStart + 300ULL, rxNow + 150ULL)
-                                            : std::min(probeDeadline > 200ULL ? probeDeadline - 200ULL : rxNow + 200ULL,
-                                                       std::min(tStart + 380ULL, rxNow + 220ULL));
+                                            : std::min(probeDeadline > 200ULL ? probeDeadline - 200ULL : rxNow + 250ULL,
+                                                       std::min(tStart + 450ULL, rxNow + 280ULL));
                                     }
                                 }
                                 else if (ackGraceDeadline == 0)
@@ -3090,6 +3241,7 @@ namespace osmium::mobile
 
     void MobileTransport::AdoptPeerAddress(int sock, const sockaddr_storage& from, socklen_t fromLen, bool allowChange)
     {
+        (void)sock;
         if (fromLen == 0) return;
         bool changed = false;
         std::string oldEp;
@@ -3097,19 +3249,15 @@ namespace osmium::mobile
         {
             std::lock_guard<std::mutex> pl(m_PeerAddrMutex);
             if (from.ss_family != m_PeerAddr.ss_family) return;
+            // Source IP and network interface are already pinned by bind() + android_setsocknetwork();
+            // keep UDP sockets unconnected so Host NAT/address shifts are accepted immediately.
+            if (IsSameAddr(m_PeerAddr, from)) return;
+            if (!allowChange) return;
             oldEp = SockAddrToString(m_PeerAddr);
             newEp = SockAddrToString(from);
-            changed = (oldEp != newEp);
-            if (changed && !allowChange) return;
-            if (changed)
-            {
-                m_PeerAddr = from;
-                m_PeerAddrLen = fromLen;
-            }
-        }
-        if (::connect(sock, reinterpret_cast<const sockaddr*>(&from), fromLen) == 0)
-        {
-            m_UdpConnected.store(true, std::memory_order_release);
+            changed = true;
+            m_PeerAddr = from;
+            m_PeerAddrLen = fromLen;
         }
         if (changed)
         {
@@ -3274,7 +3422,7 @@ namespace osmium::mobile
                           : UnframePlaintext(wireBuf, static_cast<size_t>(n), outPlain);
             if (!ok) continue;
             m_LastAuthRxMs.store(NowMillis(), std::memory_order_relaxed);
-            if (!udpConn && !m_UdpConnected.load(std::memory_order_acquire))
+            if (!udpConn)
             {
                 AdoptPeerAddress(activeSock, from, fromLen, m_EncryptionEnabled.load(std::memory_order_acquire));
             }

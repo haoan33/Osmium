@@ -901,6 +901,57 @@ Java_com_osmium_osmium_1mobile_VideoSurfaceBridge_nativeUnregisterSurface(
         LOGI("Unregistered ANativeWindow id=%lld", static_cast<long long>(handleId));
     }
 }
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_osmium_osmium_1mobile_VideoSurfaceBridge_nativeUpdateAndroidNetworks(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jobjectArray ifNames,
+    jlongArray netHandles,
+    jbooleanArray wifiFlags,
+    jbooleanArray cellularFlags)
+{
+    std::vector<MobileTransport::AndroidInterfaceNetworkInfo> infos;
+    if (ifNames && netHandles && wifiFlags && cellularFlags)
+    {
+        const jsize nNames = env->GetArrayLength(ifNames);
+        const jsize nHandles = env->GetArrayLength(netHandles);
+        const jsize nWifi = env->GetArrayLength(wifiFlags);
+        const jsize nCell = env->GetArrayLength(cellularFlags);
+        const jsize count = std::min(std::min(nNames, nHandles), std::min(nWifi, nCell));
+        if (count > 0)
+        {
+            jlong* handles = env->GetLongArrayElements(netHandles, nullptr);
+            jboolean* wifis = env->GetBooleanArrayElements(wifiFlags, nullptr);
+            jboolean* cells = env->GetBooleanArrayElements(cellularFlags, nullptr);
+            if (handles && wifis && cells)
+            {
+                infos.reserve(static_cast<size_t>(count));
+                for (jsize i = 0; i < count; ++i)
+                {
+                    auto jStr = static_cast<jstring>(env->GetObjectArrayElement(ifNames, i));
+                    if (!jStr) continue;
+                    const char* utf = env->GetStringUTFChars(jStr, nullptr);
+                    if (utf && *utf)
+                    {
+                        MobileTransport::AndroidInterfaceNetworkInfo entry;
+                        entry.ifName = utf;
+                        entry.netHandle = static_cast<uint64_t>(handles[i]);
+                        entry.isWifiOrWired = (wifis[i] != JNI_FALSE);
+                        entry.isCellular = (cells[i] != JNI_FALSE);
+                        infos.push_back(std::move(entry));
+                    }
+                    if (utf) env->ReleaseStringUTFChars(jStr, utf);
+                    env->DeleteLocalRef(jStr);
+                }
+            }
+            if (handles) env->ReleaseLongArrayElements(netHandles, handles, JNI_ABORT);
+            if (wifis) env->ReleaseBooleanArrayElements(wifiFlags, wifis, JNI_ABORT);
+            if (cells) env->ReleaseBooleanArrayElements(cellularFlags, cells, JNI_ABORT);
+        }
+    }
+    MobileTransport::SetAndroidInterfaceNetworks(std::move(infos));
+}
 #endif
 
 // ---------------------------------------------------------------------------
