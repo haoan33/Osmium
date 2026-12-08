@@ -2703,9 +2703,11 @@ namespace
             const bool lanRoute = route == static_cast<int32_t>(TransportRoute::LanIPv4);
             const bool ipv6Route = route == static_cast<int32_t>(TransportRoute::PublicIPv6);
             const uint32_t curLossSnapshot = ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
+            const uint32_t effectiveLossSnap =
+                curLossSnapshot > wanPathLossPermille ? (curLossSnapshot - wanPathLossPermille) : 0U;
             const bool curDelaySevere = highRttSevereStreak >= 3U;
             const bool curDelayMild = highRttMildStreak >= 3U ||
-                                      (highRttMildStreak >= 2U && wanLossPermille >= 20U);
+                                      (highRttMildStreak >= 2U && effectiveLossSnap >= 20U);
             const bool nearIpv6Direct = ipv6Route &&
                 (ctx->transport->IsSameSiteIpv6() || (baselineRttMs > 0 && baselineRttMs <= 20U)) &&
                 !curDelaySevere && !curDelayMild && curLossSnapshot < 20U;
