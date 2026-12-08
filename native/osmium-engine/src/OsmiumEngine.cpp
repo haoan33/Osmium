@@ -1422,6 +1422,8 @@ namespace
         video::WanPacketPacer wanPacer;
         int activeWanProfile = video::kWanFullProfile;
         int32_t drainSkipFrames = 0;
+        uint32_t fpsCompFrames = 0;
+        uint64_t fpsCompBytes = 0;
         bool lastPrivacyActivity = false;
         bool lastEncodedSecureDesktop = false;
         bool allowGpuEncoderInput =
@@ -1706,6 +1708,8 @@ namespace
                 bitrateProbe.Reset(NowMillis());
             }
             drainSkipFrames = 0;
+            fpsCompFrames = 0;
+            fpsCompBytes = 0;
             ctx->cachedNativeW.store(capW, std::memory_order_relaxed);
             ctx->cachedNativeH.store(capH, std::memory_order_relaxed);
             ctx->cachedStreamW.store(ctx->encoder.GetOutWidth(), std::memory_order_relaxed);
@@ -2797,6 +2801,8 @@ namespace
 
                             ctx->framesEncodedWindow.fetch_add(1);
                             ctx->totalEncodedFrames.fetch_add(1);
+                            ++fpsCompFrames;
+                            fpsCompBytes += ep.data.size();
                             timingMaxFrameBytes = std::max(timingMaxFrameBytes, ep.data.size());
                             if (ep.isKeyFrame)
                             {
@@ -2825,21 +2831,25 @@ namespace
                     }
 
                     uint64_t encNowMs = NowMillis();
-                    bool encoderStalled = consecutiveEncodeErrors >= 8 ||
+                    const bool fatalEncodeError = ctx->encoder.HasFatalError();
+                    bool encoderStalled = fatalEncodeError || consecutiveEncodeErrors >= 8 ||
                         (consecutiveEmptyEncodes >= 15 && (encNowMs - lastEncodedPacketMs) >= 1000);
-                    if (encoderStalled && (encNowMs - lastEncoderRecoverMs) >= 1500)
+                    const uint64_t recoverCooldownMs = fatalEncodeError ? 400ULL : 1500ULL;
+                    if (encoderStalled &&
+                        (lastEncoderRecoverMs == 0 || (encNowMs - lastEncoderRecoverMs) >= recoverCooldownMs))
                     {
                         lastEncoderRecoverMs = encNowMs;
                         std::string stalledEnc = ctx->encoder.GetEncoderName();
                         OSM_LOG_WARN(
-                            "Host video encoder %s stalled/failed (errors=%u, empty=%u); recovering pipeline",
-                            stalledEnc.c_str(), consecutiveEncodeErrors, consecutiveEmptyEncodes);
+                            "Host video encoder %s stalled/failed (fatal=%d, errors=%u, empty=%u); recovering pipeline",
+                            stalledEnc.c_str(), fatalEncodeError ? 1 : 0, consecutiveEncodeErrors, consecutiveEmptyEncodes);
                         if (ctx->encoder.GetD3dInputDevice())
                         {
                             allowGpuEncoderInput = false;
                         }
-                        else if (ctx->encoder.IsHardwareEncoder() && ctx->config.encoderPreference != 1 && !stalledEnc.
-                            empty())
+                        else if (ctx->encoder.IsHardwareEncoder() &&
+                                 (fatalEncodeError || ctx->config.encoderPreference != 1) &&
+                                 !stalledEnc.empty())
                         {
                             ctx->encoder.ExcludeEncoderForSession(stalledEnc);
                         }
@@ -2891,6 +2901,49 @@ namespace
 
                 uint32_t fWin = ctx->framesEncodedWindow.exchange(0);
                 uint64_t bWin = ctx->bytesSentWindow.exchange(0);
+                const uint32_t compFrames = fpsCompFrames;
+                const uint64_t compBytes = fpsCompBytes;
+                fpsCompFrames = 0;
+                fpsCompBytes = 0;
+
+                if (ctx->encoder.SupportsRuntimeBitrate() && elapsedSec >= 0.5)
+                {
+                    const double actualFps = static_cast<double>(compFrames) / elapsedSec;
+                    const double actualOutKbps = (static_cast<double>(compBytes) * 8.0) / (elapsedSec * 1000.0);
+                    const int encActiveFps = std::max(1, ctx->encoder.GetActiveFps());
+                    const int curScale = ctx->encoder.GetBitrateScalePermille();
+                    int desiredScale = 1000;
+                    if (actualFps >= 14.0 && actualFps < static_cast<double>(encActiveFps) * 0.94)
+                    {
+                        desiredScale = std::clamp(
+                            static_cast<int>(std::lround((static_cast<double>(encActiveFps) / actualFps) * 1000.0)),
+                            1000, 3500);
+                        if (actualOutKbps > static_cast<double>(effectiveBitrateKbps) * 1.12 && actualOutKbps > 1.0)
+                        {
+                            const int capped = std::clamp(
+                                static_cast<int>(std::lround(
+                                    static_cast<double>(curScale) *
+                                    (static_cast<double>(effectiveBitrateKbps) / actualOutKbps))),
+                                1000, 3500);
+                            desiredScale = std::min(desiredScale, capped);
+                        }
+                        const bool sendPressure = lastVideoSendFailureMs != 0 && nowMs >= lastVideoSendFailureMs &&
+                            (nowMs - lastVideoSendFailureMs) < 600ULL;
+                        if (sendPressure)
+                        {
+                            desiredScale = std::min(desiredScale, curScale);
+                        }
+                    }
+                    if (desiredScale != curScale &&
+                        (desiredScale == 1000 || std::abs(desiredScale - curScale) >= 120))
+                    {
+                        ctx->encoder.SetBitrateScalePermille(desiredScale);
+                        OSM_LOG_INFO(
+                            "Bitrate FPS compensation (%s): encoded=%.1f/%d fps (out=%.0f kbps, target=%d kbps) -> scale=%d%%",
+                            ctx->encoder.GetEncoderName().c_str(), actualFps, encActiveFps, actualOutKbps,
+                            effectiveBitrateKbps, desiredScale / 10);
+                    }
+                }
 
                 if (ctx->callbacks.onStatsUpdated)
                 {

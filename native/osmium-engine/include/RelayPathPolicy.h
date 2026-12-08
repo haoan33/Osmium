@@ -2,6 +2,7 @@
 
 #include "OsmiumProtocol.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -109,5 +110,81 @@ namespace osmium::relaypath
         }
 
         uint64_t badSince = 0;
+    };
+
+    struct RollingLossWindow
+    {
+        static constexpr uint64_t kBucketMs = 500ULL;
+        static constexpr size_t kBucketCount = 8;
+        static constexpr uint64_t kFastBuckets = 3;
+
+        struct Bucket
+        {
+            uint64_t slot = 0;
+            uint64_t recv = 0;
+            uint64_t lost = 0;
+        };
+
+        void Reset()
+        {
+            lastSlot = 0;
+            buckets = {};
+        }
+
+        void Record(uint64_t nowMs, uint64_t recvCount, uint64_t lostCount)
+        {
+            const uint64_t slot = (nowMs / kBucketMs) + 1ULL;
+            if (lastSlot != 0 && slot > lastSlot)
+            {
+                const uint64_t delta = slot - lastSlot;
+                if (delta >= kBucketCount)
+                {
+                    buckets = {};
+                }
+                else
+                {
+                    for (uint64_t s = lastSlot + 1ULL; s <= slot; ++s)
+                    {
+                        buckets[s % kBucketCount] = {s, 0, 0};
+                    }
+                }
+            }
+            if (slot > lastSlot)
+            {
+                lastSlot = slot;
+            }
+            auto& b = buckets[slot % kBucketCount];
+            if (b.slot != slot)
+            {
+                b = {slot, 0, 0};
+            }
+            b.recv += recvCount;
+            b.lost += lostCount;
+        }
+
+        uint32_t ComputePercentX100(uint64_t nowMs, uint64_t maxBuckets = kBucketCount) const
+        {
+            if (maxBuckets == 0 || maxBuckets > kBucketCount)
+            {
+                maxBuckets = kBucketCount;
+            }
+            const uint64_t curSlot = (nowMs / kBucketMs) + 1ULL;
+            uint64_t totalRecv = 0;
+            uint64_t totalLost = 0;
+            for (const auto& b : buckets)
+            {
+                if (b.slot != 0 && curSlot >= b.slot && (curSlot - b.slot) < maxBuckets)
+                {
+                    totalRecv += b.recv;
+                    totalLost += b.lost;
+                }
+            }
+            const uint64_t total = totalRecv + totalLost;
+            if (total == 0 || totalLost == 0) return 0U;
+            return static_cast<uint32_t>((std::min)<uint64_t>(10000ULL, (totalLost * 10000ULL) / total));
+        }
+
+        uint64_t lastSlot = 0;
+        std::array<Bucket, kBucketCount> buckets{};
     };
 }

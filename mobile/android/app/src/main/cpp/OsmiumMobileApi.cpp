@@ -327,7 +327,7 @@ namespace
             if (ctx->forcePingNow.exchange(false, std::memory_order_acq_rel) ||
                 nowMs - lastPingMs >= 125ULL)
             {
-                const uint32_t lossX100 = ctx->transport->GetPacketLossPercentX100();
+                const uint32_t lossX100 = ctx->transport->GetFastLossPercentX100();
                 const uint8_t lossSteps = static_cast<uint8_t>(std::min<uint32_t>(63U, (lossX100 + 19U) / 20U));
                 const uint64_t rttSeq = ctx->transport->GetRttSampleSeq();
                 const bool hasFreshRtt = (rttSeq != lastReportedRttSeq);

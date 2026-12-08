@@ -66,6 +66,10 @@ namespace osmium
         bool HasPendingForceKeyFrame() const { return m_ForceIdr.load(std::memory_order_relaxed); }
         void UpdateBitrate(int bitrateKbps);
         int GetActiveBitrateKbps() const { return m_ActiveBitrateKbps; }
+        int GetActiveFps() const { return m_ActiveFps; }
+        void SetBitrateScalePermille(int scalePermille);
+        int GetBitrateScalePermille() const { return m_RateScalePermille; }
+        bool HasFatalError() const { return m_FatalEncodeError; }
         void ExcludeEncoderForSession(const std::string& ffmpegName);
         void ClearExcludedEncoders() { m_ExcludedEncoders.clear(); }
 
@@ -133,6 +137,8 @@ namespace osmium
         bool PrepareHardwareFrame(ID3D11Texture2D* nv12Texture);
         bool EnsureSwsContext(AVPixelFormat srcFmt);
         bool FillYuvFromRgb10Pq(const uint8_t* rgb10, int srcStride);
+        int ComputeScaledBitrateKbps(int logicalKbps) const;
+        void ApplyBitrateToCodec(int logicalKbps);
 
         AVCodecContext* m_CodecCtx = nullptr;
         AVFrame* m_YuvFrame = nullptr;
@@ -150,6 +156,7 @@ namespace osmium
         int m_OutHeight = 0;
         int m_ActiveFps = 60;
         int m_ActiveBitrateKbps = 20000;
+        int m_RateScalePermille = 1000;
         int64_t m_Pts = 0;
         uint64_t m_ConvertedPixelRevision = 0;
         std::vector<int> m_HdrColumns;
@@ -163,7 +170,9 @@ namespace osmium
         proto::VideoCodecId m_CodecId = proto::VideoCodecId::H264;
         bool m_IsHardware = false;
         bool m_IsNvenc = false;
+        bool m_IsQsv = false;
         bool m_IsWanRoute = false;
+        bool m_FatalEncodeError = false;
         bool m_HdrActive = false;
         bool m_PqHdrActive = false;
         bool m_Yuv444Active = false;

@@ -65,4 +65,17 @@ int main()
     assert(live.Update(7000, 5000, 0, 21, false) == 5000);
     assert(live.Update(7020, 7010, 0, 21, false) == 0);
     assert(live.Update(7400, 7390, 0, 330, false) == 7400);
+
+    osmium::relaypath::RollingLossWindow lossWin;
+    // Burst loss with fewer than 16 total packets must still report accurate loss instead of 0.
+    lossWin.Record(100, 8, 2);
+    assert(lossWin.ComputePercentX100(100) == 2000);
+    // Crossing >1000ms without packets must keep prior buckets within the 4s display window.
+    lossWin.Record(1300, 10, 0);
+    assert(lossWin.ComputePercentX100(1300) == 1000);
+    // Fast 1.5s window reflects only the recent buckets while 4s window keeps the burst visible.
+    assert(lossWin.ComputePercentX100(2600, osmium::relaypath::RollingLossWindow::kFastBuckets) == 0);
+    assert(lossWin.ComputePercentX100(2600) == 1000);
+    // Idle past the 4s window decays cleanly to 0%.
+    assert(lossWin.ComputePercentX100(4500) == 0);
 }

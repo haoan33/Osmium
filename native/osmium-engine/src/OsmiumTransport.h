@@ -144,7 +144,8 @@ namespace osmium
         uint32_t GetPathMigrationCount() const { return m_PathMigrations.load(std::memory_order_relaxed); }
         uint64_t GetRttSampleSeq() const { return m_RttSampleSeq.load(std::memory_order_acquire); }
         void GetPacketStats(uint64_t& outReceived, uint64_t& outLost) const;
-        uint32_t GetRecentLossPercentX100() const { return m_RecentLossX100.load(std::memory_order_relaxed); }
+        uint32_t GetRecentLossPercentX100() const;
+        uint32_t GetFastLossPercentX100() const;
 
         struct DiagStats
         {
@@ -284,12 +285,8 @@ namespace osmium
         uint64_t m_MaxRecvSeq = 0;
         uint64_t m_RecvWindowMask = 0;
         PacketReplayWindow m_ReplayWindow;
-        uint64_t m_WinStartMs = 0;
-        uint64_t m_WinRecv = 0;
-        uint64_t m_WinLost = 0;
-        uint64_t m_PrevWinRecv = 0;
-        uint64_t m_PrevWinLost = 0;
-        std::atomic<uint32_t> m_RecentLossX100{0};
+        mutable std::mutex m_LossStatsMutex;
+        relaypath::RollingLossWindow m_RollingLoss;
         std::atomic<uint64_t> m_RecvPacketCount{0};
         std::atomic<uint64_t> m_LostPacketCount{0};
         std::atomic<uint64_t> m_UdpTxDatagrams{0};

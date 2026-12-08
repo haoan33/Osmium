@@ -2926,35 +2926,23 @@ namespace osmium
         m_RecvPacketCount.fetch_add(1, std::memory_order_relaxed);
 
         const uint64_t nowMs = NowMillis();
-        if (m_WinStartMs == 0)
         {
-            m_WinStartMs = nowMs;
+            std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+            m_RollingLoss.Record(nowMs, 1ULL, newlyLost);
         }
-        else if (nowMs - m_WinStartMs >= 500ULL)
-        {
-            if (nowMs - m_WinStartMs >= 1000ULL)
-            {
-                m_PrevWinRecv = 0;
-                m_PrevWinLost = 0;
-            }
-            else
-            {
-                m_PrevWinRecv = m_WinRecv;
-                m_PrevWinLost = m_WinLost;
-            }
-            m_WinRecv = 0;
-            m_WinLost = 0;
-            m_WinStartMs = nowMs;
-        }
-        m_WinRecv += 1;
-        m_WinLost += newlyLost;
-        const uint64_t winTotal = m_WinRecv + m_PrevWinRecv + m_WinLost + m_PrevWinLost;
-        const uint32_t pctX100 = (winTotal >= 16)
-                                     ? static_cast<uint32_t>((std::min<uint64_t>)(
-                                         10000ULL, ((m_WinLost + m_PrevWinLost) * 10000ULL) / winTotal))
-                                     : 0U;
-        m_RecentLossX100.store(pctX100, std::memory_order_relaxed);
         return true;
+    }
+
+    uint32_t OsmiumTransport::GetRecentLossPercentX100() const
+    {
+        std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+        return m_RollingLoss.ComputePercentX100(NowMillis(), relaypath::RollingLossWindow::kBucketCount);
+    }
+
+    uint32_t OsmiumTransport::GetFastLossPercentX100() const
+    {
+        std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+        return m_RollingLoss.ComputePercentX100(NowMillis(), relaypath::RollingLossWindow::kFastBuckets);
     }
 
     bool OsmiumTransport::UnframePlaintext(const uint8_t* wire, size_t wireLen, std::vector<uint8_t>& outPlain)
@@ -3143,12 +3131,10 @@ namespace osmium
         }
         {
             std::lock_guard<std::mutex> rl(m_RecvCryptoMutex);
-            m_WinStartMs = 0;
-            m_WinRecv = 0;
-            m_WinLost = 0;
-            m_PrevWinRecv = 0;
-            m_PrevWinLost = 0;
-            m_RecentLossX100.store(0, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+                m_RollingLoss.Reset();
+            }
             m_RecvPacketCount.store(0, std::memory_order_relaxed);
             m_LostPacketCount.store(0, std::memory_order_relaxed);
         }
@@ -4319,7 +4305,7 @@ namespace osmium
             (GetPeerCaps() & proto::kPeerCapDirectRecovery) != 0)
         {
             const uint64_t since = m_MediaPathHealth.Update(now, m_LastAuthRxMs.load(std::memory_order_relaxed),
-                m_RecentLossX100.load(std::memory_order_relaxed), m_LastRttMs.load(std::memory_order_relaxed),
+                GetFastLossPercentX100(), m_LastRttMs.load(std::memory_order_relaxed),
                 m_VideoReassemblyStalled.load(std::memory_order_relaxed));
             const uint64_t previous = m_DirectBadSince.exchange(since, std::memory_order_acq_rel);
             if (since != 0 && previous == 0) m_UpgradeCv.notify_all();
@@ -4342,7 +4328,7 @@ namespace osmium
 
         const auto lastDirect = m_LastAuthRxMs.load(std::memory_order_relaxed);
         if (m_DirectHealth.ShouldReturn(now, promotedAt, lastDirect, m_LastStandbyRxMs,
-                                        m_RecentLossX100.load(std::memory_order_relaxed),
+                                        GetFastLossPercentX100(),
                                         m_VideoReassemblyStalled.load(std::memory_order_relaxed)) &&
             SendUpgradeControl(proto::P2pUpgradeOp::ReturnToRelay, 0, m_SessionToken, "", true))
         {
@@ -4465,8 +4451,8 @@ namespace osmium
         m_LastRttMs.store(0, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> recvLock(m_RecvCryptoMutex);
-            m_WinStartMs = m_WinRecv = m_WinLost = m_PrevWinRecv = m_PrevWinLost = 0;
-            m_RecentLossX100.store(0, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+            m_RollingLoss.Reset();
         }
         if (fromRoute == static_cast<int32_t>(TransportRoute::CloudRelay))
             m_DirectPromotedAt.store(now, std::memory_order_release);

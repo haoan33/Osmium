@@ -2375,12 +2375,10 @@ namespace osmium::mobile
         }
         {
             std::lock_guard<std::mutex> rl(m_RecvCryptoMutex);
-            m_WinStartMs = 0;
-            m_WinRecv = 0;
-            m_WinLost = 0;
-            m_PrevWinRecv = 0;
-            m_PrevWinLost = 0;
-            m_RecentLossX100.store(0, std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+                m_RollingLoss.Reset();
+            }
             m_RecvPacketCount.store(0, std::memory_order_relaxed);
             m_LostPacketCount.store(0, std::memory_order_relaxed);
         }
@@ -2605,36 +2603,11 @@ namespace osmium::mobile
         }
         m_RecvPacketCount.fetch_add(1, std::memory_order_relaxed);
 
-        // Live 500ms-1s sliding window loss rate (0.01% units) for HUD & host congestion feedback.
         const uint64_t nowMs = NowMillis();
-        if (m_WinStartMs == 0)
         {
-            m_WinStartMs = nowMs;
+            std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+            m_RollingLoss.Record(nowMs, 1ULL, newlyLost);
         }
-        else if (nowMs - m_WinStartMs >= 500ULL)
-        {
-            if (nowMs - m_WinStartMs >= 1000ULL)
-            {
-                m_PrevWinRecv = 0;
-                m_PrevWinLost = 0;
-            }
-            else
-            {
-                m_PrevWinRecv = m_WinRecv;
-                m_PrevWinLost = m_WinLost;
-            }
-            m_WinRecv = 0;
-            m_WinLost = 0;
-            m_WinStartMs = nowMs;
-        }
-        m_WinRecv += 1;
-        m_WinLost += newlyLost;
-        const uint64_t winTotal = m_WinRecv + m_PrevWinRecv + m_WinLost + m_PrevWinLost;
-        const uint32_t pctX100 = (winTotal >= 16)
-                                     ? static_cast<uint32_t>(std::min<uint64_t>(
-                                           10000ULL, ((m_WinLost + m_PrevWinLost) * 10000ULL) / winTotal))
-                                     : 0U;
-        m_RecentLossX100.store(pctX100, std::memory_order_relaxed);
         return true;
     }
 
@@ -3401,7 +3374,14 @@ namespace osmium::mobile
 
     uint32_t MobileTransport::GetPacketLossPercentX100() const
     {
-        return m_RecentLossX100.load(std::memory_order_relaxed);
+        std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+        return m_RollingLoss.ComputePercentX100(NowMillis(), relaypath::RollingLossWindow::kBucketCount);
+    }
+
+    uint32_t MobileTransport::GetFastLossPercentX100() const
+    {
+        std::lock_guard<std::mutex> ll(m_LossStatsMutex);
+        return m_RollingLoss.ComputePercentX100(NowMillis(), relaypath::RollingLossWindow::kFastBuckets);
     }
 
     void MobileTransport::SetPeerCaps(uint8_t caps)
@@ -3562,7 +3542,7 @@ namespace osmium::mobile
 
         const auto lastDirect = m_LastAuthRxMs.load(std::memory_order_relaxed);
         if (m_DirectHealth.ShouldReturn(now, promotedAt, lastDirect, m_LastStandbyRxMs,
-                                        m_RecentLossX100.load(std::memory_order_relaxed),
+                                        GetFastLossPercentX100(),
                                         m_VideoReassemblyStalled.load(std::memory_order_relaxed)) &&
             SendUpgradeControl(proto::P2pUpgradeOp::ReturnToRelay, 0, m_SessionToken, "", true))
         {

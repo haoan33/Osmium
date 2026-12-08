@@ -120,7 +120,7 @@ namespace osmium
             // QSV requires 16-aligned surface dimensions and a fixed-size D3D11 pool on legacy MFX runtimes.
             d3dFrames->width = (width + 15) & ~15;
             d3dFrames->height = (height + 15) & ~15;
-            d3dFrames->initial_pool_size = 8;
+            d3dFrames->initial_pool_size = 16;
             auto* d3dHw = static_cast<AVD3D11VAFramesContext*>(d3dFrames->hwctx);
             d3dHw->BindFlags = D3D11_BIND_DECODER;
             if (av_hwframe_ctx_init(d3dFramesRef) < 0)
@@ -406,20 +406,43 @@ namespace osmium
         }
     }
 
+    int HostVideoEncoder::ComputeScaledBitrateKbps(int logicalKbps) const
+    {
+        const int minKbps = m_IsWanRoute ? video::kWanMinBitrateKbps : 500;
+        const int64_t scaled = (static_cast<int64_t>(logicalKbps) * m_RateScalePermille + 500LL) / 1000LL;
+        return static_cast<int>(std::clamp<int64_t>(scaled, minKbps, 500000));
+    }
+
+    void HostVideoEncoder::ApplyBitrateToCodec(int logicalKbps)
+    {
+        if (!m_CodecCtx || !m_RuntimeBitrate) return;
+        const int encodedKbps = ComputeScaledBitrateKbps(logicalKbps);
+        const int64_t bps = static_cast<int64_t>(encodedKbps) * 1000LL;
+        m_CodecCtx->bit_rate = bps;
+        m_CodecCtx->rc_max_rate = m_IsWanRoute ? ((bps * 23LL) / 20LL) : ((bps * 135LL) / 100LL);
+        m_CodecCtx->rc_buffer_size = ComputeVbvBufferBits(encodedKbps, m_ActiveFps, m_IsWanRoute);
+        m_CodecCtx->rc_initial_buffer_occupancy = (m_CodecCtx->rc_buffer_size * 3) / 4;
+    }
+
+    void HostVideoEncoder::SetBitrateScalePermille(int scalePermille)
+    {
+        const int clamped = std::clamp(scalePermille, 1000, 3500);
+        if (clamped == m_RateScalePermille) return;
+        m_RateScalePermille = clamped;
+        if (m_CodecCtx && m_RuntimeBitrate)
+        {
+            ApplyBitrateToCodec(m_ActiveBitrateKbps);
+        }
+    }
+
     void HostVideoEncoder::UpdateBitrate(int bitrateKbps)
     {
         if (!m_CodecCtx || !m_RuntimeBitrate) return;
         const int minKbps = m_IsWanRoute ? video::kWanMinBitrateKbps : 500;
         const int clamped = std::clamp(bitrateKbps, minKbps, 500000);
         if (clamped == m_ActiveBitrateKbps) return;
-        const int64_t bps = static_cast<int64_t>(clamped) * 1000LL;
-        m_CodecCtx->bit_rate = bps;
-        m_CodecCtx->rc_max_rate = m_IsWanRoute ? ((bps * 23LL) / 20LL) : ((bps * 135LL) / 100LL);
-
-
-        m_CodecCtx->rc_buffer_size = ComputeVbvBufferBits(clamped, m_ActiveFps, m_IsWanRoute);
-        m_CodecCtx->rc_initial_buffer_occupancy = (m_CodecCtx->rc_buffer_size * 3) / 4;
         m_ActiveBitrateKbps = clamped;
+        ApplyBitrateToCodec(clamped);
     }
 
     void HostVideoEncoder::Shutdown()
@@ -455,6 +478,9 @@ namespace osmium
         m_PqHdrActive = false;
         m_Yuv444Active = false;
         m_IsNvenc = false;
+        m_IsQsv = false;
+        m_FatalEncodeError = false;
+        m_RateScalePermille = 1000;
         m_RuntimeBitrate = false;
         m_PendingForcedPts = -1;
         m_ForcedIdrMissCount = 0;
@@ -923,11 +949,12 @@ namespace osmium
         ctx->framerate = AVRational{std::max(1, fps), 1};
         const int minKbps = m_IsWanRoute ? video::kWanMinBitrateKbps : 500;
         const int targetBitrateKbps = std::clamp(bitrateKbps, minKbps, 500000);
-        ctx->bit_rate = static_cast<int64_t>(targetBitrateKbps) * 1000LL;
+        const int encodedBitrateKbps = ComputeScaledBitrateKbps(targetBitrateKbps);
+        ctx->bit_rate = static_cast<int64_t>(encodedBitrateKbps) * 1000LL;
 
 
         ctx->rc_max_rate = m_IsWanRoute ? ((ctx->bit_rate * 23LL) / 20LL) : ((ctx->bit_rate * 135LL) / 100LL);
-        ctx->rc_buffer_size = ComputeVbvBufferBits(bitrateKbps, fps, m_IsWanRoute);
+        ctx->rc_buffer_size = ComputeVbvBufferBits(encodedBitrateKbps, fps, m_IsWanRoute);
         ctx->rc_initial_buffer_occupancy = (ctx->rc_buffer_size * 3) / 4;
 
 
@@ -1067,7 +1094,7 @@ namespace osmium
                         usedHwFrames = true;
                     }
                 }
-                else if (isQsv && supportsQsv)
+                else if (isQsv && supportsQsv && gpuTarget->isCaptureDevice)
                 {
                     AVBufferRef* qsvFrames = nullptr;
                     if (CreateQsvDerivedD3D11Frames(gpuTarget->device, m_OutWidth, m_OutHeight,
@@ -1145,6 +1172,8 @@ namespace osmium
         m_CodecId = cand.codecId;
         m_IsHardware = cand.isHardware;
         m_IsNvenc = isNvenc;
+        m_IsQsv = isQsv;
+        m_FatalEncodeError = false;
         m_RuntimeBitrate = isNvenc || isQsv;
         m_HdrActive = hdrUsed;
         m_PqHdrActive = hdrUsed;
@@ -1330,6 +1359,15 @@ namespace osmium
             return true;
         };
 
+        auto applyCodecColorProps = [&](AVFrame* frame)
+        {
+            if (!frame || !m_CodecCtx) return;
+            frame->color_range = m_CodecCtx->color_range;
+            frame->colorspace = m_CodecCtx->colorspace;
+            frame->color_primaries = m_CodecCtx->color_primaries;
+            frame->color_trc = m_CodecCtx->color_trc;
+        };
+
         if (m_D3dFramesCtx)
         {
             if (!m_D3dInputFrame) return false;
@@ -1338,10 +1376,15 @@ namespace osmium
             if (av_hwframe_get_buffer(m_D3dFramesCtx, m_D3dInputFrame, 0) < 0) return false;
             if (nv12Texture)
             {
-                if (!copyTextureToD3dFrame(m_D3dFramesCtx, m_D3dInputFrame)) return false;
+                if (!copyTextureToD3dFrame(m_D3dFramesCtx, m_D3dInputFrame))
+                {
+                    av_frame_unref(m_D3dInputFrame);
+                    return false;
+                }
             }
             else if (av_hwframe_transfer_data(m_D3dInputFrame, m_YuvFrame, 0) < 0)
             {
+                av_frame_unref(m_D3dInputFrame);
                 return false;
             }
 
@@ -1356,20 +1399,43 @@ namespace osmium
             }
             m_HardwareFrame->width = m_OutWidth;
             m_HardwareFrame->height = m_OutHeight;
-            return av_frame_copy_props(m_HardwareFrame, m_YuvFrame) >= 0;
+            if (nv12Texture)
+            {
+                applyCodecColorProps(m_HardwareFrame);
+                return true;
+            }
+            if (av_frame_copy_props(m_HardwareFrame, m_YuvFrame) < 0)
+            {
+                av_frame_unref(m_HardwareFrame);
+                av_frame_unref(m_D3dInputFrame);
+                return false;
+            }
+            return true;
         }
 
         av_frame_unref(m_HardwareFrame);
         if (av_hwframe_get_buffer(m_CodecCtx->hw_frames_ctx, m_HardwareFrame, 0) < 0) return false;
         if (nv12Texture)
         {
-            if (!copyTextureToD3dFrame(m_CodecCtx->hw_frames_ctx, m_HardwareFrame)) return false;
+            if (!copyTextureToD3dFrame(m_CodecCtx->hw_frames_ctx, m_HardwareFrame))
+            {
+                av_frame_unref(m_HardwareFrame);
+                return false;
+            }
+            applyCodecColorProps(m_HardwareFrame);
+            return true;
         }
         else if (av_hwframe_transfer_data(m_HardwareFrame, m_YuvFrame, 0) < 0)
         {
+            av_frame_unref(m_HardwareFrame);
             return false;
         }
-        return av_frame_copy_props(m_HardwareFrame, m_YuvFrame) >= 0;
+        if (av_frame_copy_props(m_HardwareFrame, m_YuvFrame) < 0)
+        {
+            av_frame_unref(m_HardwareFrame);
+            return false;
+        }
+        return true;
     }
 
     bool HostVideoEncoder::EncodeFrame(
@@ -1381,7 +1447,16 @@ namespace osmium
         ID3D11Texture2D* nv12Texture)
     {
         outPackets.clear();
-        if (!m_CodecCtx || !m_YuvFrame || (nv12Texture ? !m_HardwareFrame : !pixels)) return false;
+        if (!m_CodecCtx || !m_YuvFrame || !m_Pkt || m_FatalEncodeError ||
+            (nv12Texture ? !m_HardwareFrame : !pixels))
+        {
+            return false;
+        }
+        auto releaseHwRefs = [&]()
+        {
+            if (m_HardwareFrame) av_frame_unref(m_HardwareFrame);
+            if (m_D3dInputFrame) av_frame_unref(m_D3dInputFrame);
+        };
 
         const bool pixelsChanged = (pixelRevision == 0 || pixelRevision != m_ConvertedPixelRevision);
         if (pixelsChanged || (m_D3dFramesCtx && nv12Texture))
@@ -1467,7 +1542,9 @@ namespace osmium
                 }
                 if (r < 0)
                 {
-                    OSM_LOG_WARN("HostVideoEncoder(%s) avcodec_receive_packet failed: %d", m_EncoderName.c_str(), r);
+                    m_FatalEncodeError = true;
+                    releaseHwRefs();
+                    OSM_LOG_WARN("HostVideoEncoder(%s) avcodec_receive_packet failed: %d (marked fatal)", m_EncoderName.c_str(), r);
                     return false;
                 }
 
@@ -1557,12 +1634,15 @@ namespace osmium
                 drainPackets();
                 return !outPackets.empty();
             }
-            OSM_LOG_WARN("HostVideoEncoder(%s) avcodec_send_frame failed: %d", m_EncoderName.c_str(), err);
+            m_FatalEncodeError = true;
+            releaseHwRefs();
+            OSM_LOG_WARN("HostVideoEncoder(%s) avcodec_send_frame failed: %d (marked fatal)", m_EncoderName.c_str(), err);
             return false;
         }
 
         if (!drainPackets())
         {
+            releaseHwRefs();
             return false;
         }
 
