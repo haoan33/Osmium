@@ -317,6 +317,15 @@ class PlatformBridge {
     } catch (_) {}
   }
 
+  Future<void> setRemoteSessionActive(bool active) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod('setRemoteSessionActive', {
+        'active': active,
+      });
+    } catch (_) {}
+  }
+
   Future<bool> setPointerCapture(bool enabled) async {
     if (!_hasMobileBridge) return false;
     try {

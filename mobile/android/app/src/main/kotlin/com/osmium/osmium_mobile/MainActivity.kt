@@ -221,6 +221,11 @@ class MainActivity : FlutterActivity() {
                     surfaceBridge?.destroySurface()
                     result.success(true)
                 }
+                "setRemoteSessionActive" -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    RemoteSessionForegroundService.setActive(this, active)
+                    result.success(true)
+                }
                 "setPointerCapture" -> {
                     val enabled = call.argument<Boolean>("enabled") ?: false
                     setPointerCaptureEnabled(enabled)
@@ -473,6 +478,7 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        surfaceBridge?.setActivityResumed(true)
         ExternalKeyboardBridge.setActivityResumed(true, hasWindowFocus())
         if (preferredRefreshRateFps > 0) {
             applyPreferredRefreshRate(preferredRefreshRateFps)
@@ -481,6 +487,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         activityResumed = false
+        surfaceBridge?.setActivityResumed(false)
         ExternalKeyboardBridge.setActivityResumed(false, false)
         super.onPause()
     }
@@ -746,6 +753,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        RemoteSessionForegroundService.setActive(this, false)
         pendingDrivePickResult?.success(null)
         pendingDrivePickResult = null
         remoteDriveProvider.dispose()

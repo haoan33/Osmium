@@ -353,6 +353,21 @@ class SignalingClient {
   Stream<(String, String)> get sessionEndedStream => _sessionEndedCtrl.stream;
   Stream<String> get sessionEstablishedStream => _sessionEstablishedCtrl.stream;
   Stream<int> get cooldownStream => _cooldownCtrl.stream;
+  int _connectCooldownUntilMs = 0;
+
+  int get remainingConnectCooldownMs {
+    final rem = _connectCooldownUntilMs - DateTime.now().millisecondsSinceEpoch;
+    return rem > 0 ? rem : 0;
+  }
+
+  void _recordConnectCooldown(int ms) {
+    if (ms <= 0) return;
+    final until = DateTime.now().millisecondsSinceEpoch + ms;
+    if (until > _connectCooldownUntilMs) {
+      _connectCooldownUntilMs = until;
+    }
+    _cooldownCtrl.add(ms);
+  }
   Stream<void> get quickLaunchSyncStream => _quickLaunchSyncCtrl.stream;
   Stream<QuickLaunchStartResponseEvent> get quickLaunchStartResponseStream =>
       _quickLaunchStartResCtrl.stream;
@@ -1217,15 +1232,19 @@ class SignalingClient {
             root['challenge'] as Map<String, dynamic>,
           );
         }
+        final rejectCooldownMs =
+            (root['remainingMs'] as num?)?.toInt() ??
+            (root['cooldownMs'] as num?)?.toInt() ??
+            0;
+        if (rejectCooldownMs > 0) {
+          _recordConnectCooldown(rejectCooldownMs);
+        }
         _rejectCtrl.add(
           ConnectRejectEvent(
             sessionId: (root['sessionId'] ?? '').toString(),
             code: (root['code'] ?? '').toString(),
             reason: (root['reason'] ?? '').toString(),
-            cooldownMs:
-                (root['remainingMs'] as num?)?.toInt() ??
-                (root['cooldownMs'] as num?)?.toInt() ??
-                0,
+            cooldownMs: rejectCooldownMs,
             challenge: challenge,
           ),
         );
@@ -1236,7 +1255,7 @@ class SignalingClient {
             (root['remainingMs'] as num?)?.toInt() ??
             (root['cooldownMs'] as num?)?.toInt() ??
             0;
-        _cooldownCtrl.add(ms);
+        _recordConnectCooldown(ms);
         break;
 
       case 'error':
@@ -1256,6 +1275,13 @@ class SignalingClient {
 
       case 'session_end':
         final endedSid = (root['sessionId'] ?? '').toString().toUpperCase();
+        final endCooldownMs =
+            (root['remainingMs'] as num?)?.toInt() ??
+            (root['cooldownMs'] as num?)?.toInt() ??
+            0;
+        if (endCooldownMs > 0) {
+          _recordConnectCooldown(endCooldownMs);
+        }
         _relayQueues.remove('$endedSid:video');
         _relayQueues.remove('$endedSid:audio');
         _releaseRelayChannel(endedSid);

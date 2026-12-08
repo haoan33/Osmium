@@ -313,15 +313,17 @@ namespace osmium
             const int64_t minFramesVbv = (bps * 3LL) / safeFps;
             const int64_t windowVbv = (bps * 50LL) / 1000LL;
             const int64_t minVbv = bitrateKbps < 500 ? bps / 5 : 160000;
+            const int64_t maxVbv = std::clamp<int64_t>(bps / 16LL, 720000LL, 4000000LL);
             return static_cast<int>(std::clamp<int64_t>(
-                std::max<int64_t>(minFramesVbv, windowVbv), minVbv, 720000LL));
+                std::max<int64_t>(minFramesVbv, windowVbv), minVbv, maxVbv));
         }
 
 
         const int64_t minFramesVbv = (bps * 4LL) / safeFps;
         const int64_t windowVbv = bps / 10LL;
+        const int64_t maxLanVbv = std::clamp<int64_t>(bps / 8LL, 4000000LL, 16000000LL);
         return static_cast<int>(std::clamp<int64_t>(
-            std::max<int64_t>(minFramesVbv, windowVbv), 320000LL, 4000000LL));
+            std::max<int64_t>(minFramesVbv, windowVbv), 320000LL, maxLanVbv));
     }
 
     AnnexBFrameInfo HostVideoEncoder::InspectAnnexBFrame(
@@ -984,7 +986,7 @@ namespace osmium
         const bool isQsv = (name.find("qsv") != std::string::npos);
         if (isNvenc)
         {
-            av_opt_set(ctx->priv_data, "preset", "p1", 0);
+            av_opt_set(ctx->priv_data, "preset", compatMode ? "p1" : "p3", 0);
             av_opt_set(ctx->priv_data, "tune", compatMode ? "ll" : "ull", 0);
             av_opt_set(ctx->priv_data, "rc", "vbr", 0);
             av_opt_set(ctx->priv_data, "zerolatency", "1", 0);
@@ -998,7 +1000,8 @@ namespace osmium
 
             if (!compatMode)
             {
-                av_opt_set(ctx->priv_data, "spatial-aq", "0", 0);
+                av_opt_set(ctx->priv_data, "spatial-aq", "1", 0);
+                av_opt_set_int(ctx->priv_data, "aq-strength", 8, 0);
             }
             if (yuv444Used && name == "hevc_nvenc")
             {

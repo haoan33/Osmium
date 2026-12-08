@@ -1308,11 +1308,23 @@ namespace
         const int loss = static_cast<int>(std::min<uint32_t>(lossPermille, 1000U));
         if (isLanRoute)
         {
-            return std::clamp(10 + (loss * 2) / 10, 10, 40);
+            if (congLevel >= 2)
+            {
+                return std::clamp(10 + (loss * 12) / 100, 10, 22);
+            }
+            return std::clamp(10 + (loss * 2) / 10, 10, 30);
         }
         if (isKeyFrame)
         {
-            return std::clamp(20 + (loss * 25) / 100, 20, 45);
+            if (congLevel >= 2)
+            {
+                return std::clamp(16 + (loss * 12) / 100, 16, 25);
+            }
+            if (congLevel == 1)
+            {
+                return std::clamp(18 + (loss * 16) / 100, 18, 32);
+            }
+            return std::clamp(20 + (loss * 25) / 100, 20, 40);
         }
         if (congLevel >= 2)
         {
@@ -1807,12 +1819,13 @@ namespace
         NotifyHostStatusDirty(ctx, true, true);
         uint64_t nextFrameDeadlineUs = NowMicros();
 
-        auto paceWanPacket = [&](size_t appPayloadBytes, uint64_t paceRateKbps, bool ipv6)
+        auto pacePacket = [&](size_t appPayloadBytes, uint64_t paceRateKbps, bool ipv6,
+                              uint64_t minSpacingUs = 80ULL)
         {
             hiResTimer.WaitUntilUs(wanPacer.nextSendUs);
             const uint64_t ipUdpBytes = ipv6 ? 48ULL : 28ULL;
             const uint64_t wireBytes = appPayloadBytes + sizeof(proto::EncryptedFrameHeader) + ipUdpBytes;
-            wanPacer.ScheduleNext(NowMicros(), wireBytes, paceRateKbps);
+            wanPacer.ScheduleNext(NowMicros(), wireBytes, paceRateKbps, minSpacingUs);
         };
 
         auto sendVideoPacket = [&](proto::AppPacketType type) -> bool
@@ -1911,11 +1924,24 @@ namespace
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                 configuredBitrateKbps = ctx->videoSettings.bitrateKbps;
-                if (configuredBitrateKbps < effectiveBitrateKbps)
+                const int32_t curRoute = ctx->transport->GetTransportRoute();
+                const bool curLan = (curRoute == static_cast<int32_t>(TransportRoute::LanIPv4));
+                const bool curRelay = (curRoute == static_cast<int32_t>(TransportRoute::CloudRelay));
+                if (configuredBitrateKbps < effectiveBitrateKbps || curLan)
                 {
                     effectiveBitrateKbps = configuredBitrateKbps;
                     bitrateProbe.Reset(nowMs);
                     ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
+                }
+                else if (!curRelay && configuredBitrateKbps > effectiveBitrateKbps)
+                {
+                    bitrateProbe.AllowImmediateProbe(nowMs);
+                    const int32_t wanFloorStart = video::StartWanBitrateKbps(configuredBitrateKbps);
+                    if (effectiveBitrateKbps < wanFloorStart)
+                    {
+                        effectiveBitrateKbps = wanFloorStart;
+                        ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
+                    }
                 }
                 NotifyHostStatusDirty(ctx, false, false);
             }
@@ -1978,7 +2004,7 @@ namespace
                             if (paceNack)
                             {
                                 if (wanPacer.ReadyAt(NowMicros()) >= nackPassCapUs) break;
-                                paceWanPacket(sizeof(proto::VideoChunkHeader) + sliceLen, nackRateKbps, ipv6);
+                                pacePacket(sizeof(proto::VideoChunkHeader) + sliceLen, nackRateKbps, ipv6);
                             }
                             else if (isLanNow && retxCount > 0)
                             {
@@ -2253,7 +2279,12 @@ namespace
                         ctx->congestionLevel.store(0, std::memory_order_relaxed);
                     }
                     const uint32_t probeLoss = wanP2pRoute ? wanLossPermille : lossPermille;
-                    const int32_t nextKbps = bitrateProbe.Observe(nowMs, rttMs, probeLoss, trafficKbps,
+                    const int probeTrafficKbps =
+                        (lanRoute && !sendPressure && lossPermille < 6U &&
+                         effectiveBitrateKbps < configuredBitrateKbps)
+                            ? std::max(trafficKbps, effectiveBitrateKbps)
+                            : trafficKbps;
+                    const int32_t nextKbps = bitrateProbe.Observe(nowMs, rttMs, probeLoss, probeTrafficKbps,
                         effectiveBitrateKbps, ctx->encoder.GetActiveBitrateKbps(), configuredBitrateKbps,
                         bitrateChangeForcesIdr, sendPressure);
                     if (nextKbps != effectiveBitrateKbps)
@@ -2522,14 +2553,18 @@ namespace
                         const uint32_t lossPermilleNow =
                             ctx->clientFeedbackLossPermille.load(std::memory_order_relaxed);
                         const size_t wanChunkPayload =
-                            (congLevelNow >= 2 && lossPermilleNow >= 80U)
+                            ((congLevelNow >= 1 && lossPermilleNow >= 20U) || lossPermilleNow >= 50U)
                                 ? proto::kMaxWanCongestedVideoChunkPayload
                                 : proto::kMaxWanVideoChunkPayload;
+                        const size_t lanChunkPayload =
+                            (congLevelNow >= 2 && lossPermilleNow >= 60U)
+                                ? proto::kMaxWanCongestedVideoChunkPayload
+                                : ((congLevelNow >= 1 || lossPermilleNow >= 15U)
+                                       ? proto::kMaxWanVideoChunkPayload
+                                       : proto::kMaxLanDefaultVideoChunkPayload);
                         const size_t maxChunkPayload = isRelayRoute
                                                            ? proto::kMaxRelayVideoChunkPayload
-                                                           : (isLanRoute
-                                                                  ? proto::kMaxLanVideoChunkPayload
-                                                                  : wanChunkPayload);
+                                                           : (isLanRoute ? lanChunkPayload : wanChunkPayload);
 
                         bool sentAnyPacket = false;
                         for (const auto& ep : encodedPackets)
@@ -2572,9 +2607,21 @@ namespace
 
 
                             const bool paceWan = (!isRelayRoute && !isLanRoute);
-                            const uint64_t wanRateKbps = paceWan
-                                                             ? video::WanPacingRateKbps(effectiveBitrateKbps, congLevel)
-                                                             : 0ULL;
+                            const bool paceLanBurst =
+                                isLanRoute && !isRelayRoute && (totalChunks + parityTotal) >= 6;
+                            const bool paceFrame = paceWan || paceLanBurst;
+                            const uint64_t lanBurstBits =
+                                static_cast<uint64_t>(ep.data.size() + parityTotal * maxChunkPayload +
+                                                      (totalChunks + parityTotal) * 64ULL) * 8ULL;
+                            const uint64_t lanTargetWindowUs = std::clamp<uint64_t>(
+                                frameIntervalUs / 3ULL, 2200ULL, 4500ULL);
+                            const uint64_t lanBurstRateKbps = std::max<uint64_t>(
+                                static_cast<uint64_t>(std::max(1000, effectiveBitrateKbps)) * 2ULL,
+                                (lanBurstBits * 1000ULL) / std::max<uint64_t>(1000ULL, lanTargetWindowUs));
+                            const uint64_t framePaceRateKbps = paceWan
+                                ? video::WanPacingRateKbps(effectiveBitrateKbps, congLevel)
+                                : (paceLanBurst ? lanBurstRateKbps : 0ULL);
+                            const uint64_t framePaceMinUs = paceWan ? 80ULL : 20ULL;
                             const bool sendKeyRedundantPass = (!useFec && !isRelayRoute && ep.isKeyFrame &&
                                 totalChunks <= 36 && congLevel <= 1 &&
                                 ctx->idrRecoveryPending.exchange(false, std::memory_order_acq_rel));
@@ -2612,10 +2659,10 @@ namespace
                                     size_t offset = ci * maxChunkPayload;
                                     size_t sliceLen = std::min(maxChunkPayload, ep.data.size() - offset);
 
-                                    if (paceWan)
+                                    if (paceFrame)
                                     {
-                                        paceWanPacket(sizeof(proto::VideoChunkHeader) + sliceLen,
-                                                      wanRateKbps, ipv6);
+                                        pacePacket(sizeof(proto::VideoChunkHeader) + sliceLen,
+                                                   framePaceRateKbps, ipv6, framePaceMinUs);
                                     }
 
                                     chunkBuf.resize(sizeof(proto::VideoChunkHeader) + sliceLen);
@@ -2644,10 +2691,10 @@ namespace
                                     {
                                         if (ctx->stopFlag.load(std::memory_order_relaxed)) break;
                                         const size_t shardBytes = fecPlan.shardBytes;
-                                        if (paceWan)
+                                        if (paceFrame)
                                         {
-                                            paceWanPacket(sizeof(proto::VideoFecHeader) + shardBytes,
-                                                          wanRateKbps, ipv6);
+                                            pacePacket(sizeof(proto::VideoFecHeader) + shardBytes,
+                                                       framePaceRateKbps, ipv6, framePaceMinUs);
                                         }
 
                                         chunkBuf.resize(sizeof(proto::VideoFecHeader) + shardBytes);
@@ -2834,7 +2881,7 @@ namespace
         const uint64_t clientKeepaliveTimeoutMs = ctx->transport->GetTransportRoute() ==
                                                   static_cast<int32_t>(osmium::TransportRoute::CloudRelay)
                                                       ? 35000
-                                                      : 15000;
+                                                      : 30000;
 
 
         const bool inputSyncPeer = (ctx->transport->GetPeerCaps() & proto::kPeerCapInputStateSync) != 0;
@@ -4163,7 +4210,7 @@ namespace
         while (!ctx->stopFlag.load())
         {
             uint64_t preNowMs = NowMillis();
-            if (preNowMs - lastPingMs >= 250ULL)
+            if (preNowMs - lastPingMs >= 125ULL)
             {
                 lastPingMs = preNowMs;
                 const uint32_t lossX100 = ctx->transport->GetRecentLossPercentX100();
@@ -6787,7 +6834,7 @@ OSMIUM_API int32_t Osmium_RunClientSession(
         while (!recvStop.load() && !g_ClientStopRequested.load())
         {
             uint64_t preNowMs = NowMillis();
-            if (preNowMs - lastPingMs >= 250ULL)
+            if (preNowMs - lastPingMs >= 125ULL)
             {
                 lastPingMs = preNowMs;
                 const uint32_t lossX100 = t->GetRecentLossPercentX100();

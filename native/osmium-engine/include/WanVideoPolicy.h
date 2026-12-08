@@ -27,7 +27,7 @@ namespace osmium::video
 
     constexpr int StartWanBitrateKbps(int ceilingKbps)
     {
-        return (std::min)(ceilingKbps, std::clamp(ceilingKbps / 4, 1500, 4500));
+        return (std::min)(ceilingKbps, std::clamp(ceilingKbps / 4, 1500, 16000));
     }
 
     class VideoBitrateProbe
@@ -37,6 +37,16 @@ namespace osmium::video
         {
             *this = {};
             lastChangeMs = now;
+        }
+
+        void AllowImmediateProbe(uint64_t now)
+        {
+            retryAtMs = 0;
+            cautiousUntilMs = 0;
+            failures = 0;
+            noisySamples = 0;
+            if (!cleanSinceMs) cleanSinceMs = now;
+            if (cleanSamples < 2) cleanSamples = 2;
         }
 
         int Interrupt(uint64_t now, int current)
@@ -83,7 +93,7 @@ namespace osmium::video
 
             noisySamples = 0;
             if (!cleanSinceMs) cleanSinceMs = now;
-            if (applied != current || trafficKbps < current / 3) {
+            if (applied != current || trafficKbps < current / 6) {
                 cleanSamples = 0;
                 return current;
             }
@@ -160,7 +170,7 @@ namespace osmium::video
         const auto rateKbps = static_cast<uint64_t>((std::max)(600, bitrateKbps));
         if (congestionLevel >= 2) return rateKbps;
         if (congestionLevel == 1) return rateKbps * 12 / 10;
-        return rateKbps * 15 / 10;
+        return rateKbps * 135 / 100;
     }
 
     struct WanPacketPacer
@@ -172,10 +182,11 @@ namespace osmium::video
             return (std::max)(nowUs, nextSendUs);
         }
 
-        constexpr void ScheduleNext(uint64_t nowUs, uint64_t wireBytes, uint64_t rateKbps)
+        constexpr void ScheduleNext(uint64_t nowUs, uint64_t wireBytes, uint64_t rateKbps,
+                                    uint64_t minSpacingUs = 80)
         {
             const uint64_t spacingUs = (wireBytes * 8000 + rateKbps - 1) / rateKbps;
-            nextSendUs = nowUs + (std::max)(uint64_t{80}, spacingUs);
+            nextSendUs = nowUs + (std::max)(minSpacingUs, spacingUs);
         }
     };
 }

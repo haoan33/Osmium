@@ -575,7 +575,8 @@ class RemoteSessionController extends ChangeNotifier {
     await disconnect(notifySignaling: true, resetState: false);
     if (_disposed) return;
     _setPhase(SessionPhase.requesting, '正在切换连接方式');
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final waitMs = max(1150, signaling.remainingConnectCooldownMs + 120);
+    await Future<void>.delayed(Duration(milliseconds: waitMs));
     if (_disposed) return;
     await _connect(
       nextReq,
@@ -583,6 +584,7 @@ class RemoteSessionController extends ChangeNotifier {
       captchaRetried: false,
       authRetried: false,
       allowBusyRetry: true,
+      allowCooldownRetry: true,
     );
   }
 
@@ -686,6 +688,7 @@ class RemoteSessionController extends ChangeNotifier {
     required bool captchaRetried,
     bool authRetried = false,
     bool allowBusyRetry = false,
+    bool allowCooldownRetry = false,
   }) async {
     if (_phase != SessionPhase.idle ||
         _transportHandle != null ||
@@ -833,6 +836,7 @@ class RemoteSessionController extends ChangeNotifier {
     AccountChallengeInfo? captchaToSolve;
     bool authRetryNeeded = false;
     bool hostBusyRetryNeeded = false;
+    int cooldownRetryWaitMs = 0;
 
     Future<T?> awaitOrReject<T>(
       Future<T> target,
@@ -855,6 +859,11 @@ class RemoteSessionController extends ChangeNotifier {
         final numericCode = int.tryParse(result.code.trim());
         if (allowBusyRetry && result.code.trim() == 'HOST_BUSY') {
           hostBusyRetryNeeded = true;
+          return null;
+        }
+        if (allowCooldownRetry &&
+            numericCode == OsmiumErrorCode.connectCooldown) {
+          cooldownRetryWaitMs = max(350, min(result.cooldownMs + 150, 5000));
           return null;
         }
         if (allowAuthRetry &&
@@ -975,6 +984,21 @@ class RemoteSessionController extends ChangeNotifier {
           captchaRetried: captchaRetried,
           authRetried: authRetried,
           allowBusyRetry: false,
+          allowCooldownRetry: allowCooldownRetry,
+        );
+        return;
+      }
+      if (cooldownRetryWaitMs > 0) {
+        _setPhase(SessionPhase.requesting, '正在等待重连冷却');
+        await Future<void>.delayed(Duration(milliseconds: cooldownRetryWaitMs));
+        if (_isStale(epoch)) return;
+        await _connect(
+          req,
+          ltoken: ltoken,
+          captchaRetried: captchaRetried,
+          authRetried: authRetried,
+          allowBusyRetry: allowBusyRetry,
+          allowCooldownRetry: false,
         );
         return;
       }
@@ -1531,6 +1555,7 @@ class RemoteSessionController extends ChangeNotifier {
           req.extendedDisplay ? 2 : _orientationMode,
         ),
       );
+      unawaited(platformBridge.setRemoteSessionActive(true));
       _setPhase(
         SessionPhase.streaming,
         req.extendedDisplay ? '无线扩展显示器已连接' : '已连接',
@@ -3051,6 +3076,18 @@ class RemoteSessionController extends ChangeNotifier {
     if (_disposed || _sessionHandle == null || handleId == 0) return;
     _surfaceHandleId = handleId;
     engine.updateSurface(_sessionHandle, handleId);
+    engine.requestIdr(_sessionHandle);
+  }
+
+  Future<void> onSessionAppResumed() async {
+    if (_disposed || _sessionHandle == null || _phase != SessionPhase.streaming) {
+      return;
+    }
+    if (_surfaceHandleId == 0) {
+      await _rebindSurfaceForRecovery();
+      return;
+    }
+    engine.requestIdr(_sessionHandle);
   }
 
   void requestIdr() {
@@ -3352,6 +3389,7 @@ class RemoteSessionController extends ChangeNotifier {
       unawaited(platformBridge.setRemoteDriveActive(null));
     }
     final restoreOrientation = platformBridge.setOrientationLock(0);
+    unawaited(platformBridge.setRemoteSessionActive(false));
     _eventPollTimer?.cancel();
     _eventPollTimer = null;
     _textFocusTimer?.cancel();

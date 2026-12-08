@@ -203,6 +203,49 @@ namespace osmium
             }
         }
 
+        void WaitAndRestoreDpiEntries(const std::vector<std::pair<std::wstring, int32_t>>& entries)
+        {
+            if (entries.empty()) return;
+            const uint64_t waitDeadline = NowMillis() + 1500ULL;
+            while (NowMillis() < waitDeadline)
+            {
+                bool allActive = true;
+                for (const auto& [gdiName, pct] : entries)
+                {
+                    if (gdiName.empty() || pct <= 0) continue;
+                    int32_t curPct = 0;
+                    if (!HostDisplayModeController::QueryDpiScalePercent(gdiName, curPct))
+                    {
+                        allActive = false;
+                        break;
+                    }
+                }
+                if (allActive) break;
+                Sleep(60);
+            }
+
+            for (const auto& [gdiName, pct] : entries)
+            {
+                if (!gdiName.empty() && pct > 0)
+                {
+                    HostDisplayModeController::SetDpiScalePercent(gdiName, pct);
+                }
+            }
+
+            // Windows PnP / DWM may asynchronously re-apply a cached topology DPI shortly after
+            // unplugging a virtual monitor; verify and re-apply once if it drifted.
+            Sleep(250);
+            for (const auto& [gdiName, pct] : entries)
+            {
+                if (gdiName.empty() || pct <= 0) continue;
+                int32_t curPct = 0;
+                if (HostDisplayModeController::QueryDpiScalePercent(gdiName, curPct) && curPct != pct)
+                {
+                    HostDisplayModeController::SetDpiScalePercent(gdiName, pct);
+                }
+            }
+        }
+
         void ReleaseGlobalSnapshotRef()
         {
             std::lock_guard<std::mutex> lock(g_SavedStateMutex);
@@ -937,14 +980,17 @@ namespace osmium
 
     void HostDisplayModeController::RestoreSavedDpiScalesLocked()
     {
-        if (!m_DpiModified) return;
+        if (!m_DpiModified && !m_TopologyModified) return;
+        std::vector<std::pair<std::wstring, int32_t>> entries;
+        entries.reserve(m_SavedDpiScales.size());
         for (const auto& entry : m_SavedDpiScales)
         {
             if (!entry.gdiDeviceName.empty() && entry.scalePercent > 0)
             {
-                SetDpiScalePercent(entry.gdiDeviceName, entry.scalePercent);
+                entries.emplace_back(entry.gdiDeviceName, entry.scalePercent);
             }
         }
+        WaitAndRestoreDpiEntries(entries);
         m_DpiModified = false;
         m_AppliedScalePercent = 0;
     }
@@ -1029,13 +1075,9 @@ namespace osmium
             ApplyPhysicalDevMode(gdiName, savedMode);
         }
 
-        for (const auto& [gdiName, pct] : snapshot.dpiScales)
-        {
-            if (pct > 0)
-            {
-                SetDpiScalePercent(gdiName, pct);
-            }
-        }
+        std::vector<std::pair<std::wstring, int32_t>> dpiEntries(
+            snapshot.dpiScales.begin(), snapshot.dpiScales.end());
+        WaitAndRestoreDpiEntries(dpiEntries);
     }
 
     HostDisplayMatchResult HostDisplayModeController::Apply(
@@ -1058,6 +1100,8 @@ namespace osmium
         if (mode == proto::DisplayResolutionMode::FollowHost)
         {
             bool changed = false;
+            const bool hadTopologyOrDpi = m_DpiModified || m_TopologyModified || m_HasVirtualSlot ||
+                m_Backend == ActiveBackend::Virtual;
             if (m_HasVirtualSlot || m_TopologyModified || m_Backend == ActiveBackend::Virtual)
             {
                 if (UnplugVirtualAndRestoreTopologyLocked(beforeTopologyChange))
@@ -1076,6 +1120,10 @@ namespace osmium
             if (scalePercent > 0)
             {
                 CaptureOriginalStateOnceLocked(requestedDisplayIndex, currentCaptureDeviceName);
+                if (changed)
+                {
+                    RestoreSavedDpiScalesLocked();
+                }
                 const std::wstring targetGdi = !m_OriginalGdiDeviceName.empty()
                                                    ? m_OriginalGdiDeviceName
                                                    : currentCaptureDeviceName;
@@ -1087,7 +1135,7 @@ namespace osmium
                     res.appliedScalePercent = appliedPct;
                 }
             }
-            else if (m_DpiModified)
+            else if (hadTopologyOrDpi)
             {
                 RestoreSavedDpiScalesLocked();
             }
@@ -1371,7 +1419,8 @@ namespace osmium
                 changed = true;
             }
         }
-        if (m_DpiModified)
+        const bool hadTopologyOrDpi = m_DpiModified || m_TopologyModified || changed;
+        if (hadTopologyOrDpi)
         {
             RestoreSavedDpiScalesLocked();
         }

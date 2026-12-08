@@ -463,6 +463,7 @@ namespace osmium::proto
 
     constexpr size_t kMaxVideoChunkPayload = 1240;
     constexpr size_t kMaxLanVideoChunkPayload = 1380;
+    constexpr size_t kMaxLanDefaultVideoChunkPayload = 1240;
     constexpr size_t kMaxWanVideoChunkPayload = 1072;
     constexpr size_t kMaxWanCongestedVideoChunkPayload = 912;
     constexpr size_t kMaxRelayVideoChunkPayload = 16384;

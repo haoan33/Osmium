@@ -222,6 +222,7 @@ class _SessionViewState extends State<SessionView>
       _releaseHeldPhysicalKeys();
     } else if (Platform.isAndroid) {
       unawaited(widget.controller.refreshAccessibilityServiceStatus());
+      unawaited(widget.controller.onSessionAppResumed());
     }
     _syncAccessibilityIntercept(force: nextResumed);
     _syncPointerCapture();

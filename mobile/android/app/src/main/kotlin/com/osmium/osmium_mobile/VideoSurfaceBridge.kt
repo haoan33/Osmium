@@ -12,6 +12,10 @@ class VideoSurfaceBridge(
     private var currentSurfaceHandle: Long = 0L
     private var boundSurface: Surface? = null
     private var targetFrameRateHz: Float = 0f
+    @Volatile
+    private var activityResumed: Boolean = true
+    @Volatile
+    private var surfaceCleanedUp: Boolean = false
 
     companion object {
         init {
@@ -54,16 +58,33 @@ class VideoSurfaceBridge(
         }
     }
 
+    fun setActivityResumed(resumed: Boolean) {
+        activityResumed = resumed
+        if (resumed) {
+            val prod = producer ?: return
+            if (surfaceCleanedUp || currentSurfaceHandle == 0L) {
+                val surf = prod.surface
+                if (surf.isValid) {
+                    surfaceCleanedUp = false
+                    rebindSurface(prod)
+                }
+            }
+        }
+    }
+
     fun createSurface(width: Int, height: Int): Map<String, Long> {
         destroySurface()
+        surfaceCleanedUp = false
         val prod = textureRegistry.createSurfaceProducer()
         prod.setSize(width.coerceAtLeast(16), height.coerceAtLeast(16))
         prod.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
             override fun onSurfaceAvailable() {
+                surfaceCleanedUp = false
                 rebindSurface(prod)
             }
 
             override fun onSurfaceCleanup() {
+                surfaceCleanedUp = true
                 releaseNativeHandle()
                 onSurfaceHandleChanged(0L)
             }
@@ -88,7 +109,11 @@ class VideoSurfaceBridge(
     }
 
     fun rebindCurrentSurface(): Long {
+        if (!activityResumed) return 0L
         val prod = producer ?: return 0L
+        val surf = prod.surface
+        if (!surf.isValid) return 0L
+        surfaceCleanedUp = false
         rebindSurface(prod)
         return currentSurfaceHandle
     }

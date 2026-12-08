@@ -142,6 +142,8 @@ namespace
         std::atomic<uint64_t> lastRecvAnyPktMs{0};
         std::atomic<uint64_t> lastRenderedMs{0};
         std::atomic<bool> resetReassembler{false};
+        std::atomic<bool> forcePingNow{false};
+        std::atomic<uint64_t> livenessProbeStartMs{0};
         std::atomic<bool> hasLastAbsMouse{false};
         std::atomic<float> lastAbsMouseX{0.5f};
         std::atomic<float> lastAbsMouseY{0.5f};
@@ -320,9 +322,10 @@ namespace
                 }
             }
 
-            // Send Ping every 250ms; only attach RTT when a fresh Pong updated it so
-            // transient Wi-Fi stalls are never echoed multiple times to Host congestion control.
-            if (nowMs - lastPingMs >= 250ULL)
+            // Send Ping every 125ms (or immediately after resume/IDR recovery); only attach RTT when a fresh
+            // Pong updated it so transient Wi-Fi stalls are never echoed multiple times to Host congestion control.
+            if (ctx->forcePingNow.exchange(false, std::memory_order_acq_rel) ||
+                nowMs - lastPingMs >= 125ULL)
             {
                 const uint32_t lossX100 = ctx->transport->GetPacketLossPercentX100();
                 const uint8_t lossSteps = static_cast<uint8_t>(std::min<uint32_t>(63U, (lossX100 + 19U) / 20U));
@@ -355,8 +358,16 @@ namespace
             }
 
             const auto timeoutMs = ctx->transport->GetRoute() == static_cast<int32_t>(TransportRoute::CloudRelay)
-                ? 35000ULL : 20000ULL;
+                ? 35000ULL : 30000ULL;
             if (nowMs - lastRxMs > timeoutMs)
+            {
+                ctx->sessionActive.store(false, std::memory_order_release);
+                ctx->PushStringEvent(4, "Connection timed out");
+                break;
+            }
+            const uint64_t probeStartMs = ctx->livenessProbeStartMs.load(std::memory_order_acquire);
+            if (probeStartMs != 0 && nowMs >= probeStartMs &&
+                (nowMs - probeStartMs) >= 3500ULL && lastRxMs < probeStartMs)
             {
                 ctx->sessionActive.store(false, std::memory_order_release);
                 ctx->PushStringEvent(4, "Connection timed out");
@@ -406,6 +417,7 @@ namespace
 
                 lastRxMs = nowMs;
                 ctx->lastRecvAnyPktMs.store(nowMs, std::memory_order_relaxed);
+                ctx->livenessProbeStartMs.store(0, std::memory_order_relaxed);
                 ctx->bytesRecvWindow.fetch_add(plain.size(), std::memory_order_relaxed);
 
                 auto type = static_cast<osmium::proto::AppPacketType>(plain[0]);
@@ -1789,8 +1801,16 @@ extern "C"
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
-        // Full recovery on manual screen refresh: rebuild AMediaCodec, clear stale queues/gate/reassembler,
-        // and immediately request a fresh IDR keyframe so refresh actually rescues wedged decoders.
+        // Full recovery on manual screen refresh / resume: rebuild AMediaCodec, clear stale queues/gate/reassembler,
+        // probe link liveness immediately, and request a fresh IDR keyframe so refresh actually rescues wedged decoders.
+        const uint64_t nowMs = MobileTransport::NowMillis();
+        const uint64_t lastRx = ctx->lastRecvAnyPktMs.load(std::memory_order_relaxed);
+        if (lastRx != 0 && nowMs > lastRx && (nowMs - lastRx) >= 1500ULL)
+        {
+            uint64_t expected = 0;
+            ctx->livenessProbeStartMs.compare_exchange_strong(expected, nowMs, std::memory_order_acq_rel);
+        }
+        ctx->forcePingNow.store(true, std::memory_order_release);
         ctx->ResetVideoPipelineForRecovery(true);
     }
 
