@@ -1262,6 +1262,7 @@ extern "C"
             profile->desiredBitrateKbps,
             profile->codecPreference,
             profile->enableHdr,
+            profile->fixedBitrate,
             timeoutMs,
             err);
         if (status <= 0 && outErrorMsg && errorCap > 0)
@@ -1656,7 +1657,8 @@ extern "C"
         int32_t bitrateKbps,
         int32_t hdr,
         int32_t yuv444,
-        int32_t matchClientResolution)
+        int32_t matchClientResolution,
+        int32_t fixedBitrate)
     {
         if (!session) return;
         auto* ctx = static_cast<MobileSessionContext*>(session);
@@ -1664,6 +1666,10 @@ extern "C"
         if (matchClientResolution != 0 && w > 0 && h > 0)
         {
             pkt.hdr.flags |= osmium::proto::kVideoParamsFlagMatchClientResolution;
+        }
+        if (fixedBitrate != 0)
+        {
+            pkt.hdr.flags |= osmium::proto::kVideoParamsFlagFixedBitrate;
         }
         pkt.targetWidth = w;
         pkt.targetHeight = h;
@@ -1683,7 +1689,7 @@ extern "C"
         int32_t hdr,
         int32_t yuv444)
     {
-        OsmiumMobile_UpdateVideoParamsEx(session, w, h, fps, bitrateKbps, hdr, yuv444, 0);
+        OsmiumMobile_UpdateVideoParamsEx(session, w, h, fps, bitrateKbps, hdr, yuv444, 0, 0);
     }
 
     void OsmiumMobile_SetDisplayMode(

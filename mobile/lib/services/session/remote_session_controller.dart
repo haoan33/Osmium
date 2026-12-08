@@ -2902,6 +2902,7 @@ class RemoteSessionController extends ChangeNotifier {
       hdr: settings.enableHdr,
       yuv444: settings.enableYuv444,
       matchClientResolution: false,
+      fixedBitrate: !settings.adaptiveBitrateControl,
     );
   }
 

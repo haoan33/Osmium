@@ -81,6 +81,8 @@ namespace osmium::proto
     constexpr uint8_t kVideoFlagYuv444 = 0x02;
     constexpr uint8_t kAppFlagHasActionSeq = 0x01;
     constexpr uint8_t kVideoParamsFlagMatchClientResolution = 0x02;
+    constexpr uint8_t kVideoParamsFlagFixedBitrate = 0x04;
+    constexpr uint16_t kAuthReservedFlagFixedBitrate = 0x0001;
 
 
     constexpr uint8_t kPingFlagHasTelemetry = 0x80;

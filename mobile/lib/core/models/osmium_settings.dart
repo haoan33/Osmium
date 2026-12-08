@@ -151,6 +151,7 @@ class OsmiumSettings {
     this.desiredFps = 60,
     this.desiredBitrateKbps = 12000,
     this.autoBitrate = true,
+    this.adaptiveBitrateControl = true,
     this.unlockBitrate = false,
     this.codecPref = VideoCodecPref.auto,
     this.enableHdr = false,
@@ -205,6 +206,7 @@ class OsmiumSettings {
   final int desiredFps;
   final int desiredBitrateKbps;
   final bool autoBitrate;
+  final bool adaptiveBitrateControl;
   final bool unlockBitrate;
   final VideoCodecPref codecPref;
 
@@ -367,6 +369,7 @@ class OsmiumSettings {
     int? desiredFps,
     int? desiredBitrateKbps,
     bool? autoBitrate,
+    bool? adaptiveBitrateControl,
     bool? unlockBitrate,
     VideoCodecPref? codecPref,
     bool? enableHdr,
@@ -420,6 +423,8 @@ class OsmiumSettings {
       desiredFps: desiredFps ?? this.desiredFps,
       desiredBitrateKbps: desiredBitrateKbps ?? this.desiredBitrateKbps,
       autoBitrate: autoBitrate ?? this.autoBitrate,
+      adaptiveBitrateControl:
+          adaptiveBitrateControl ?? this.adaptiveBitrateControl,
       unlockBitrate: unlockBitrate ?? this.unlockBitrate,
       codecPref: codecPref ?? this.codecPref,
       enableHdr: enableHdr ?? this.enableHdr,
@@ -473,6 +478,7 @@ class OsmiumSettings {
     'desiredFps': desiredFps,
     'desiredBitrateKbps': desiredBitrateKbps,
     'autoBitrate': autoBitrate,
+    'adaptiveBitrateControl': adaptiveBitrateControl,
     'unlockBitrate': unlockBitrate,
     'codecPref': codecPref.index,
     'enableHdr': enableHdr,
@@ -556,6 +562,7 @@ class OsmiumSettings {
       desiredBitrateKbps:
           (json['desiredBitrateKbps'] as num?)?.toInt() ?? 12000,
       autoBitrate: json['autoBitrate'] != false,
+      adaptiveBitrateControl: json['adaptiveBitrateControl'] != false,
       unlockBitrate: json['unlockBitrate'] == true,
       codecPref: enumAt(
         VideoCodecPref.values,

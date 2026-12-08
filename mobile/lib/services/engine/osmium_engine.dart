@@ -847,6 +847,7 @@ class OsmiumEngine {
     required bool hdr,
     required bool yuv444,
     bool matchClientResolution = false,
+    bool fixedBitrate = false,
   }) {
     if (session == null || session == nullptr) return;
     _bindings?.updateVideoParamsEx(
@@ -858,6 +859,7 @@ class OsmiumEngine {
       hdr ? 1 : 0,
       yuv444 ? 1 : 0,
       matchClientResolution ? 1 : 0,
+      fixedBitrate ? 1 : 0,
     );
   }
 
@@ -949,7 +951,8 @@ class OsmiumEngine {
       ..enableYuv444 = s.enableYuv444 ? 1 : 0
       ..enableAudio = s.enableAudio ? 1 : 0
       ..mouseMode =
-          0; // 0 = Absolute (used by both DirectTouch & virtual cursor mapping)
+          0 // 0 = Absolute (used by both DirectTouch & virtual cursor mapping)
+      ..fixedBitrate = s.adaptiveBitrateControl ? 0 : 1;
     return ptr;
   }
 }

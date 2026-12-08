@@ -22,6 +22,8 @@ final class OsmiumMobileClientConfigStruct extends Struct {
   external int enableAudio;
   @Int32()
   external int mouseMode;
+  @Int32()
+  external int fixedBitrate;
 }
 
 final class OsmiumMobileStatsStruct extends Struct {
@@ -475,11 +477,12 @@ class NativeBindings {
               Int32,
               Int32,
               Int32,
+              Int32,
             ),
-            void Function(Pointer<Void>, int, int, int, int, int, int, int)
+            void Function(Pointer<Void>, int, int, int, int, int, int, int, int)
           >('OsmiumMobile_UpdateVideoParamsEx');
     } catch (_) {
-      updateVideoParamsEx = (s, w, h, fps, br, hdr, yuv444, _) =>
+      updateVideoParamsEx = (s, w, h, fps, br, hdr, yuv444, _, _) =>
           updateVideoParams(s, w, h, fps, br, hdr, yuv444);
     }
 
@@ -694,7 +697,7 @@ class NativeBindings {
   late final void Function(Pointer<Void>, int) switchDisplay;
   late final void Function(Pointer<Void>, int, int, int, int, int, int)
   updateVideoParams;
-  late final void Function(Pointer<Void>, int, int, int, int, int, int, int)
+  late final void Function(Pointer<Void>, int, int, int, int, int, int, int, int)
   updateVideoParamsEx;
   late final void Function(Pointer<Void>, int, int, int, int) setDisplayMode;
   late final void Function(Pointer<Void>, int, int) setMouseMode;

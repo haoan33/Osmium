@@ -139,6 +139,8 @@ namespace osmium
         }
 
         uint32_t GetLastRttMs() const { return m_LastRttMs.load(std::memory_order_relaxed); }
+        void SetPeerFixedBitrate(bool fixed) { m_PeerFixedBitrate.store(fixed, std::memory_order_release); }
+        bool IsPeerFixedBitrate() const { return m_PeerFixedBitrate.load(std::memory_order_acquire); }
         uint32_t GetPathMigrationCount() const { return m_PathMigrations.load(std::memory_order_relaxed); }
         uint64_t GetRttSampleSeq() const { return m_RttSampleSeq.load(std::memory_order_acquire); }
         void GetPacketStats(uint64_t& outReceived, uint64_t& outLost) const;
@@ -318,6 +320,7 @@ namespace osmium
         std::atomic<uint64_t> m_DirectBadSince{0};
         bool m_QualityProbe = false;
         std::atomic<bool> m_VideoReassemblyStalled{false};
+        std::atomic<bool> m_PeerFixedBitrate{false};
         std::atomic<uint32_t> m_RelayPendingCount{0};
         std::mutex m_RelaySendMutex;
         RelaySendFunc m_RelaySendFn;

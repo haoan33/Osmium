@@ -375,6 +375,26 @@ namespace osmium::mobile
         std::vector<CandidateEndpoint> directPub4;
         std::vector<CandidateEndpoint> pub6List;
         std::vector<CandidateEndpoint> vpnList;
+        struct PendingPub6
+        {
+            sockaddr_in6 addr6{};
+            std::string ifName;
+            bool isWifiOrWired = false;
+        };
+        std::vector<PendingPub6> pendingPub6;
+        std::unordered_map<std::string, int> perIfacePub6Count;
+        auto isWifiOrWiredIface = [](const char* rawName) -> bool
+        {
+            if (!rawName || !*rawName) return false;
+            std::string name(rawName);
+            for (char& ch : name)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return name.rfind("wlan", 0) == 0 || name.rfind("swlan", 0) == 0 ||
+                   name.rfind("wifi", 0) == 0 || name.rfind("eth", 0) == 0 ||
+                   name.rfind("en", 0) == 0;
+        };
         m_LocalLanIps.clear();
         m_LocalPublicIps.clear();
         m_HasPublicV6 = false;
@@ -438,62 +458,109 @@ namespace osmium::mobile
                         continue;
                     }
 
-                    uint16_t v6CandPort = m_LocalPort6;
-                    if (candTier == 2 && m_ExtraV6Socks.size() < 3)
-                    {
-                        int sv6 = ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
-                        if (sv6 >= 0)
-                        {
-                            int v6Only = 1;
-                            setsockopt(sv6, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, sizeof(v6Only));
-                            ConfigureUdpBuffers(sv6);
-                            sockaddr_in6 bindExact{};
-                            bindExact.sin6_family = AF_INET6;
-                            bindExact.sin6_addr = sa6->sin6_addr;
-                            bindExact.sin6_port = 0;
-                            if (::bind(sv6, reinterpret_cast<const sockaddr*>(&bindExact), sizeof(bindExact)) == 0)
-                            {
-                                socklen_t bl = sizeof(bindExact);
-                                if (::getsockname(sv6, reinterpret_cast<sockaddr*>(&bindExact), &bl) == 0 &&
-                                    ntohs(bindExact.sin6_port) > 0)
-                                {
-                                    int f = fcntl(sv6, F_GETFL, 0);
-                                    if (f >= 0) fcntl(sv6, F_SETFL, f | O_NONBLOCK);
-                                    v6CandPort = ntohs(bindExact.sin6_port);
-                                    m_ExtraV6Socks.push_back(BoundV6Socket{sv6, v6CandPort});
-                                }
-                                else
-                                {
-                                    ::close(sv6);
-                                }
-                            }
-                            else
-                            {
-                                ::close(sv6);
-                            }
-                        }
-                    }
-
-                    CandidateEndpoint ep;
-                    sockaddr_in6 clean6{};
-                    clean6.sin6_family = AF_INET6;
-                    clean6.sin6_addr = sa6->sin6_addr;
-                    clean6.sin6_port = htons(v6CandPort);
-                    std::memcpy(&ep.addr, &clean6, sizeof(sockaddr_in6));
-                    ep.addrLen = sizeof(sockaddr_in6);
-                    ep.type = candType;
-                    ep.tier = candTier;
                     if (candTier == 4)
                     {
+                        CandidateEndpoint ep;
+                        sockaddr_in6 clean6{};
+                        clean6.sin6_family = AF_INET6;
+                        clean6.sin6_addr = sa6->sin6_addr;
+                        clean6.sin6_port = htons(m_LocalPort6);
+                        std::memcpy(&ep.addr, &clean6, sizeof(sockaddr_in6));
+                        ep.addrLen = sizeof(sockaddr_in6);
+                        ep.type = candType;
+                        ep.tier = candTier;
                         appendUnique(vpnList, ep);
+                        continue;
                     }
-                    else if (pub6List.size() < 4 && appendUnique(pub6List, ep))
+
+                    bool dupAddr = false;
+                    for (const auto& existing : pendingPub6)
                     {
-                        m_HasPublicV6 = true;
+                        if (std::memcmp(&existing.addr6.sin6_addr, &sa6->sin6_addr, sizeof(in6_addr)) == 0)
+                        {
+                            dupAddr = true;
+                            break;
+                        }
                     }
+                    if (dupAddr) continue;
+
+                    const std::string ifName = ifa->ifa_name ? ifa->ifa_name : "";
+                    int& ifaceCount = perIfacePub6Count[ifName];
+                    if (ifaceCount >= 2) continue;
+                    ++ifaceCount;
+
+                    PendingPub6 entry;
+                    entry.addr6.sin6_family = AF_INET6;
+                    entry.addr6.sin6_addr = sa6->sin6_addr;
+                    entry.ifName = ifName;
+                    entry.isWifiOrWired = isWifiOrWiredIface(ifa->ifa_name);
+                    pendingPub6.push_back(std::move(entry));
                 }
             }
             freeifaddrs(ifap);
+        }
+
+        // Prioritize Wi-Fi / wired IPv6 interfaces before cellular so dual-stack devices keep Wi-Fi sockets first.
+        std::stable_sort(pendingPub6.begin(), pendingPub6.end(),
+                         [](const PendingPub6& a, const PendingPub6& b)
+                         {
+                             return a.isWifiOrWired && !b.isWifiOrWired;
+                         });
+
+        constexpr size_t kMaxPub6Candidates = 6;
+        for (const auto& entry : pendingPub6)
+        {
+            if (pub6List.size() >= kMaxPub6Candidates) break;
+
+            uint16_t v6CandPort = m_LocalPort6;
+            if (m_ExtraV6Socks.size() < kMaxPub6Candidates)
+            {
+                int sv6 = ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+                if (sv6 >= 0)
+                {
+                    int v6Only = 1;
+                    setsockopt(sv6, IPPROTO_IPV6, IPV6_V6ONLY, &v6Only, sizeof(v6Only));
+                    ConfigureUdpBuffers(sv6);
+                    sockaddr_in6 bindExact{};
+                    bindExact.sin6_family = AF_INET6;
+                    bindExact.sin6_addr = entry.addr6.sin6_addr;
+                    bindExact.sin6_port = 0;
+                    if (::bind(sv6, reinterpret_cast<const sockaddr*>(&bindExact), sizeof(bindExact)) == 0)
+                    {
+                        socklen_t bl = sizeof(bindExact);
+                        if (::getsockname(sv6, reinterpret_cast<sockaddr*>(&bindExact), &bl) == 0 &&
+                            ntohs(bindExact.sin6_port) > 0)
+                        {
+                            int f = fcntl(sv6, F_GETFL, 0);
+                            if (f >= 0) fcntl(sv6, F_SETFL, f | O_NONBLOCK);
+                            v6CandPort = ntohs(bindExact.sin6_port);
+                            m_ExtraV6Socks.push_back(BoundV6Socket{sv6, v6CandPort});
+                        }
+                        else
+                        {
+                            ::close(sv6);
+                        }
+                    }
+                    else
+                    {
+                        ::close(sv6);
+                    }
+                }
+            }
+
+            CandidateEndpoint ep;
+            sockaddr_in6 clean6{};
+            clean6.sin6_family = AF_INET6;
+            clean6.sin6_addr = entry.addr6.sin6_addr;
+            clean6.sin6_port = htons(v6CandPort);
+            std::memcpy(&ep.addr, &clean6, sizeof(sockaddr_in6));
+            ep.addrLen = sizeof(sockaddr_in6);
+            ep.type = "pub6";
+            ep.tier = 2;
+            if (appendUnique(pub6List, ep))
+            {
+                m_HasPublicV6 = true;
+            }
         }
 
         std::vector<CandidateEndpoint> stunCandidates;
@@ -3271,12 +3338,14 @@ namespace osmium::mobile
         int32_t desiredBitrateKbps,
         int32_t codecPreference,
         int32_t enableHdr,
+        int32_t fixedBitrate,
         int32_t timeoutMs,
         std::string& outError)
     {
         proto::AuthRequestPayload req{};
         req.hdr.type = static_cast<uint8_t>(proto::AppPacketType::AuthRequest);
         req.hdr.flags = proto::kLocalPeerCaps | proto::kPeerCapGamepadRumble;
+        req.hdr.reserved = (fixedBitrate != 0) ? proto::kAuthReservedFlagFixedBitrate : 0;
         if (authTag) std::memcpy(req.authTag, authTag, 32);
         req.desiredWidth = desiredWidth;
         req.desiredHeight = desiredHeight;

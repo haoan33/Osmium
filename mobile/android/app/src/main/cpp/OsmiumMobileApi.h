@@ -23,6 +23,7 @@ typedef struct OsmiumMobileClientConfig
     int32_t enableYuv444;
     int32_t enableAudio;
     int32_t mouseMode;
+    int32_t fixedBitrate;
 } OsmiumMobileClientConfig;
 
 typedef struct OsmiumMobileStats
@@ -324,7 +325,8 @@ OSMIUM_MOBILE_API void OsmiumMobile_UpdateVideoParamsEx(
     int32_t bitrateKbps,
     int32_t hdr,
     int32_t yuv444,
-    int32_t matchClientResolution);
+    int32_t matchClientResolution,
+    int32_t fixedBitrate);
 
 OSMIUM_MOBILE_API void OsmiumMobile_SetDisplayMode(
     void* session,

@@ -115,6 +115,7 @@ namespace osmium::mobile
             int32_t desiredBitrateKbps,
             int32_t codecPreference,
             int32_t enableHdr,
+            int32_t fixedBitrate,
             int32_t timeoutMs,
             std::string& outError);
 

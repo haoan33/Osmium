@@ -292,6 +292,7 @@ namespace
         bool hdr = false;
         bool yuv444 = false;
         bool matchClientResolution = false;
+        bool fixedBitrate = false;
 
         bool operator==(const HostVideoSettings&) const = default;
     };
@@ -1398,6 +1399,7 @@ namespace
         int32_t activeFps = 60;
         int32_t configuredBitrateKbps = 20000;
         int32_t effectiveBitrateKbps = 20000;
+        bool fixedBitrateEnabled = false;
         int32_t previousRoute = ctx->transport->GetTransportRoute();
         uint32_t previousMigration = ctx->transport->GetPathMigrationCount();
         bool pipelineInitialized = false;
@@ -1612,7 +1614,11 @@ namespace
                  routeAtOpen == static_cast<int32_t>(TransportRoute::PublicIPv6));
             int32_t openBitrateKbps = settings.bitrateKbps;
             bool preserveCongestion = false;
-            if (bitrateOverrideKbps > 0)
+            if (settings.fixedBitrate)
+            {
+                openBitrateKbps = settings.bitrateKbps;
+            }
+            else if (bitrateOverrideKbps > 0)
             {
                 openBitrateKbps = bitrateOverrideKbps;
                 preserveCongestion = true;
@@ -1627,7 +1633,7 @@ namespace
                 preserveCongestion = true;
             }
             openBitrateKbps = std::min(openBitrateKbps, settings.bitrateKbps);
-            const int nextWanProfile = isWanP2p
+            const int nextWanProfile = (isWanP2p && !settings.fixedBitrate)
                 ? video::SelectWanVideoProfile(activeWanProfile, openBitrateKbps, allowProfileIncrease,
                                                settings.bitrateKbps)
                 : video::kWanFullProfile;
@@ -1689,6 +1695,7 @@ namespace
             activeFps = outFps;
             configuredBitrateKbps = settings.bitrateKbps;
             effectiveBitrateKbps = openBitrateKbps;
+            fixedBitrateEnabled = settings.fixedBitrate;
             pipelineInitialized = true;
             lastPipelineInitMs = NowMillis();
             lanHighLossStreak = 0;
@@ -1913,10 +1920,16 @@ namespace
                 lastVideoSendFailureMs = 0;
                 wanPacer.nextSendUs = loopStartUs;
                 ctx->congestionLevel.store(0, std::memory_order_relaxed);
-                if (route == static_cast<int32_t>(TransportRoute::P2pIPv4) ||
-                    route == static_cast<int32_t>(TransportRoute::PublicIPv6))
+                if (!fixedBitrateEnabled &&
+                    (route == static_cast<int32_t>(TransportRoute::P2pIPv4) ||
+                     route == static_cast<int32_t>(TransportRoute::PublicIPv6)))
                 {
                     effectiveBitrateKbps = video::StartWanBitrateKbps(configuredBitrateKbps);
+                    ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
+                }
+                else if (fixedBitrateEnabled && effectiveBitrateKbps != configuredBitrateKbps)
+                {
+                    effectiveBitrateKbps = configuredBitrateKbps;
                     ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                 }
                 ctx->encoder.ForceKeyFrame();
@@ -1929,13 +1942,18 @@ namespace
             {
                 std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                 configuredBitrateKbps = ctx->videoSettings.bitrateKbps;
+                fixedBitrateEnabled = ctx->videoSettings.fixedBitrate;
                 const int32_t curRoute = ctx->transport->GetTransportRoute();
                 const bool curLan = (curRoute == static_cast<int32_t>(TransportRoute::LanIPv4));
                 const bool curRelay = (curRoute == static_cast<int32_t>(TransportRoute::CloudRelay));
-                if (configuredBitrateKbps < effectiveBitrateKbps || curLan || curRelay)
+                if (fixedBitrateEnabled || configuredBitrateKbps < effectiveBitrateKbps || curLan || curRelay)
                 {
                     effectiveBitrateKbps = configuredBitrateKbps;
                     bitrateProbe.Reset(nowMs);
+                    if (fixedBitrateEnabled)
+                    {
+                        ctx->congestionLevel.store(0, std::memory_order_relaxed);
+                    }
                     ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                 }
                 else if (!curRelay && configuredBitrateKbps > effectiveBitrateKbps)
@@ -2064,6 +2082,7 @@ namespace
 
 
             if (ctx->emergencyIdrShrinkPending.exchange(false, std::memory_order_acq_rel) &&
+                !fixedBitrateEnabled &&
                 (relayRoute || (!lanRoute && lastFeedbackSeq == 0)))
             {
                 const int32_t shrinkFactor = (!lanRoute && !relayRoute) ? 58 : 65;
@@ -2083,10 +2102,19 @@ namespace
 
 
             if (lastFeedbackMs && nowMs - lastFeedbackMs >= 1300ULL) cleanSinceMs = 0;
-            const int settledKbps = bitrateProbe.CheckTimeout(nowMs, effectiveBitrateKbps);
-            if (settledKbps != effectiveBitrateKbps)
+            if (!fixedBitrateEnabled)
             {
-                effectiveBitrateKbps = settledKbps;
+                const int settledKbps = bitrateProbe.CheckTimeout(nowMs, effectiveBitrateKbps);
+                if (settledKbps != effectiveBitrateKbps)
+                {
+                    effectiveBitrateKbps = settledKbps;
+                    ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
+                }
+            }
+            else if (effectiveBitrateKbps != configuredBitrateKbps)
+            {
+                effectiveBitrateKbps = configuredBitrateKbps;
+                ctx->congestionLevel.store(0, std::memory_order_relaxed);
                 ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
             }
             const uint64_t fbSeq = ctx->clientFeedbackSeq.load(std::memory_order_acquire);
@@ -2117,6 +2145,18 @@ namespace
                         baselineRttMs = (baselineRttMs * 15U + rttMs) / 16U;
                     }
                 }
+
+                if (fixedBitrateEnabled)
+                {
+                    ctx->congestionLevel.store(0, std::memory_order_relaxed);
+                    if (effectiveBitrateKbps != configuredBitrateKbps)
+                    {
+                        effectiveBitrateKbps = configuredBitrateKbps;
+                        ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
+                    }
+                }
+                else
+                {
 
 
                 const bool severeRttSample =
@@ -2316,6 +2356,7 @@ namespace
                         ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                     }
                 }
+                }
             }
 
 
@@ -2323,7 +2364,7 @@ namespace
             const uint64_t reopenElapsedMs = (lastBitrateReopenMs == 0) ? UINT64_MAX : (nowMs - lastBitrateReopenMs);
             const bool severeDropReady = (effectiveBitrateKbps * 10 <= activeKbps * 6) && (reopenElapsedMs >= 1400ULL);
             const bool allowProfileIncrease = cleanSinceMs != 0 && nowMs - cleanSinceMs >= 6000ULL;
-            const int wantedWanProfile = (!lanRoute && !relayRoute)
+            const int wantedWanProfile = (!lanRoute && !relayRoute && !fixedBitrateEnabled)
                 ? video::SelectWanVideoProfile(activeWanProfile, effectiveBitrateKbps, allowProfileIncrease,
                                                configuredBitrateKbps)
                 : video::kWanFullProfile;
@@ -3181,6 +3222,7 @@ namespace
                     if (p->bitrateKbps > 0) settings.bitrateKbps = p->bitrateKbps;
                     settings.hdr = (p->enableHdr != 0);
                     settings.yuv444 = (p->enableYuv444 != 0);
+                    settings.fixedBitrate = (p->hdr.flags & proto::kVideoParamsFlagFixedBitrate) != 0;
                     ctx->requestedVideoSettings = settings;
                     settings = ApplyHostVideoLimits(ctx->config, settings, ctx->transport->GetTransportRoute());
 
@@ -3188,6 +3230,7 @@ namespace
                     {
                         auto previous = ctx->videoSettings;
                         previous.bitrateKbps = settings.bitrateKbps;
+                        previous.fixedBitrate = settings.fixedBitrate;
                         ctx->videoSettings = settings;
                         if (settings == previous) ctx->bitrateLimitChanged.store(true);
                         else ctx->reconfigNeeded.store(true);
@@ -5930,6 +5973,7 @@ OSMIUM_API int32_t Osmium_WaitClientAuthHost(
             if (matched)
             {
                 t->SetPeerCaps(req->hdr.flags);
+                t->SetPeerFixedBitrate((req->hdr.reserved & proto::kAuthReservedFlagFixedBitrate) != 0);
                 resp.hdr.flags = proto::kLocalPeerCaps | proto::kPeerCapDirectRecovery;
                 resp.accepted = 1;
                 resp.errorCode = 0;
@@ -6014,7 +6058,8 @@ OSMIUM_API int32_t Osmium_StartHostSession(
     ctx->activeDisplayIndex = ctx->config.displayIndex;
     ctx->requestedVideoSettings = {
         profile.targetWidth, profile.targetHeight, profile.fps, profile.bitrateKbps,
-        profile.enableHdr != 0, profile.enableYuv444 != 0
+        profile.enableHdr != 0, profile.enableYuv444 != 0, false,
+        ctx->transport->IsPeerFixedBitrate()
     };
     ctx->videoSettings = ApplyHostVideoLimits(ctx->config, ctx->requestedVideoSettings,
                                              ctx->transport->GetTransportRoute());

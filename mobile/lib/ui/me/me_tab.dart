@@ -1893,6 +1893,19 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: '随网络自动调整码率',
+                                  summary:
+                                      '开启后会随网络丢包与波动自动降码率；关闭后完全按你设定的固定码率发送，不被算法拉低',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.tune_rounded,
+                                  ),
+                                  value: s.adaptiveBitrateControl,
+                                  onChanged: (v) => _update(
+                                    s.copyWith(adaptiveBitrateControl: v),
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: '解锁高码率上限 (500 Mbps)',
                                   summary: '默认最高 150 Mbps，开启后最高支持 500 Mbps',
                                   startAction: const OsmiumPrefIcon(
