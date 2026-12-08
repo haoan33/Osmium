@@ -30,6 +30,11 @@ namespace osmium::video
         return (std::min)(ceilingKbps, std::clamp(ceilingKbps / 4, 1500, 16000));
     }
 
+    constexpr int StartNearWanBitrateKbps(int ceilingKbps)
+    {
+        return (std::min)(ceilingKbps, std::clamp((ceilingKbps * 3) / 4, 4000, 50000));
+    }
+
     class VideoBitrateProbe
     {
     public:

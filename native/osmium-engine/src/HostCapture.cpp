@@ -3,6 +3,7 @@
 #include "HostSystemAgent.h"
 #include "DriverSetupHelper.h"
 
+#include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
@@ -393,6 +394,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             m_DesktopRect.right = m_Width;
             m_DesktopRect.bottom = m_Height;
         }
+        PublishState();
         OSM_LOG_WARN("DXGI Desktop Duplication unavailable; using GDI capture fallback on display %d (%dx%d)",
                      m_DisplayIndex, m_Width, m_Height);
         return true;
@@ -441,6 +443,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_DxgiPointerWhite.clear();
         m_Context.Reset();
         m_Device.Reset();
+        PublishState();
     }
 
     void HostCapture::Shutdown()
@@ -457,9 +460,11 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_LastDxgiFrameOrGdiProbeMs = 0;
         m_InitialHdrTimeouts = 0;
         m_ConsecutiveDuplFailures = 0;
+        m_DuplRetryFailures = 0;
         m_TimeoutsSinceFrame = 0;
         m_GdiFallbackUntilMs = 0;
         m_RefreshRateHz = 0;
+        PublishState();
     }
 
     bool HostCapture::EnsureCursorScratch(int minSize)
@@ -819,6 +824,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                 m_RefreshRateHz = (dm.dmDisplayFrequency >= 24 && dm.dmDisplayFrequency <= 500)
                                       ? static_cast<int>(dm.dmDisplayFrequency)
                                       : 0;
+                PublishState();
                 return true;
             }
             return false;
@@ -834,6 +840,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                     m_Width = d.width;
                     m_Height = d.height;
                     m_RefreshRateHz = (d.refreshRate >= 24 && d.refreshRate <= 500) ? d.refreshRate : 0;
+                    PublishState();
                     return true;
                 }
             }
@@ -845,6 +852,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             m_Width = d.width;
             m_Height = d.height;
             m_RefreshRateHz = (d.refreshRate >= 24 && d.refreshRate <= 500) ? d.refreshRate : 0;
+            PublishState();
             return true;
         }
         int w = GetSystemMetrics(SM_CXSCREEN);
@@ -854,6 +862,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             m_DesktopRect = {0, 0, w, h};
             m_Width = w;
             m_Height = h;
+            PublishState();
             return true;
         }
         return false;
@@ -868,6 +877,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         }
         m_LastWhiteQueryMs = nowMs;
         QueryOutputHdrStateAndWhite(m_DeviceName.c_str(), m_OutputColorSpace, m_OutputIsHdr, m_SdrWhiteScale);
+        PublishState();
     }
 
     bool HostCapture::RefreshOutputRefreshRate()
@@ -879,6 +889,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         if (hz >= 24 && hz != m_RefreshRateHz)
         {
             m_RefreshRateHz = hz;
+            PublishState();
             return true;
         }
         return false;
@@ -1197,6 +1208,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             &m_Context);
         if (FAILED(hr)) return false;
 
+        ComPtr<ID3D11Multithread> multithread;
+        if (m_Context && SUCCEEDED(m_Context.As(&multithread)) && multithread)
+        {
+            multithread->SetMultithreadProtected(TRUE);
+        }
+
         m_DeviceName = targetDesc.DeviceName;
         m_OutputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         ComPtr<IDXGIOutput6> output6;
@@ -1282,10 +1299,39 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_LastDxgiFrameOrGdiProbeMs = 0;
         m_InitialHdrTimeouts = 0;
         m_TimeoutsSinceFrame = 0;
+        m_DuplRetryFailures = 0;
+        PublishState();
         OSM_LOG_INFO("HostCapture DXGI duplication ready (%dx%d@%dHz, cs=%d, hdr=%d, sdrWhite=%.2fx)",
                      m_Width, m_Height, m_RefreshRateHz, static_cast<int>(m_OutputColorSpace),
                      m_OutputIsHdr ? 1 : 0, m_SdrWhiteScale);
         return true;
+    }
+
+    void HostCapture::PublishState()
+    {
+        m_PublishedHasDuplication.store(m_Duplication != nullptr, std::memory_order_relaxed);
+        m_PublishedWidth.store(m_Width, std::memory_order_relaxed);
+        m_PublishedHeight.store(m_Height, std::memory_order_relaxed);
+        m_PublishedRefreshRateHz.store(m_RefreshRateHz, std::memory_order_relaxed);
+        m_PublishedOutputIsHdr.store(m_OutputIsHdr, std::memory_order_relaxed);
+        m_PublishedSdrWhiteScale.store(m_SdrWhiteScale, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(m_StateMutex);
+        m_PublishedDesktopRect = m_DesktopRect;
+        m_PublishedDeviceName = m_DeviceName;
+    }
+
+    int HostCapture::AcquireFreeNv12Slot()
+    {
+        auto& nv12 = m_Nv12;
+        for (int offset = 1; offset <= Nv12Conversion::kOutputSlots; ++offset)
+        {
+            const int idx = (nv12.activeOutputSlot + offset) % Nv12Conversion::kOutputSlots;
+            if (nv12.outputSlots[idx].pin.expired())
+            {
+                return idx;
+            }
+        }
+        return (nv12.activeOutputSlot + 1) % Nv12Conversion::kOutputSlots;
     }
 
     bool HostCapture::PrepareNv12Conversion(int sourceWidth, int sourceHeight)
@@ -1389,7 +1435,17 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         desc.Height = nv12.outputHeight;
         desc.Format = DXGI_FORMAT_NV12;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-        if (FAILED(m_Device->CreateTexture2D(&desc, nullptr, &nv12.output))) return false;
+        for (int i = 0; i < Nv12Conversion::kOutputSlots; ++i)
+        {
+            if (FAILED(m_Device->CreateTexture2D(&desc, nullptr, &nv12.outputSlots[i].texture))) return false;
+            if (FAILED(videoDevice->CreateVideoProcessorOutputView(
+                    nv12.outputSlots[i].texture.Get(), formats.Get(), &outView, &nv12.outputSlots[i].view)))
+            {
+                return false;
+            }
+        }
+        nv12.activeOutputSlot = 0;
+
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -1399,10 +1455,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         nv12.readbackPending = false;
         nv12.readbackHasUnflushed = false;
 
-        if (FAILED(
-                videoDevice->CreateVideoProcessorOutputView(nv12.output.Get(), formats.Get(), &outView, &nv12.outputView
-                )) ||
-            FAILED(videoDevice->CreateVideoProcessor(formats.Get(), 0, &nv12.processor)))
+        if (FAILED(videoDevice->CreateVideoProcessor(formats.Get(), 0, &nv12.processor)))
         {
             return false;
         }
@@ -1805,18 +1858,21 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
         if (!changed) return true;
 
+        const int dstSlot = AcquireFreeNv12Slot();
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = nv12.inputView.Get();
-        if (FAILED(nv12.context->VideoProcessorBlt(nv12.processor.Get(), nv12.outputView.Get(), 0, 1, &stream)))
+        if (FAILED(nv12.context->VideoProcessorBlt(
+                nv12.processor.Get(), nv12.outputSlots[dstSlot].view.Get(), 0, 1, &stream)))
         {
             return false;
         }
+        nv12.activeOutputSlot = dstSlot;
         if (!keepOnGpu)
         {
             nv12.readbackPending = false;
             nv12.readbackHasUnflushed = false;
-            m_Context->CopyResource(nv12.readback.Get(), nv12.output.Get());
+            m_Context->CopyResource(nv12.readback.Get(), nv12.outputSlots[dstSlot].texture.Get());
             if (!ReadStagingPixels(nv12.readback.Get(), nv12.outputWidth,
                                    static_cast<size_t>(nv12.outputHeight) * 3 / 2))
             {
@@ -1866,12 +1922,15 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             nv12.hasDrawnCursor = false;
         }
 
+        const int dstSlot = AcquireFreeNv12Slot();
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = nv12.inputView.Get();
-        const HRESULT hr = nv12.context->VideoProcessorBlt(nv12.processor.Get(), nv12.outputView.Get(), 0, 1, &stream);
+        const HRESULT hr = nv12.context->VideoProcessorBlt(
+            nv12.processor.Get(), nv12.outputSlots[dstSlot].view.Get(), 0, 1, &stream);
         if (SUCCEEDED(hr))
         {
+            nv12.activeOutputSlot = dstSlot;
             if (keepOnGpu) return true;
             const size_t rows = static_cast<size_t>(nv12.outputHeight) * 3 / 2;
             if (nv12.readback2)
@@ -1888,7 +1947,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                 if (!nv12.readbackPending)
                 {
                     // 第一帧没有可读的旧数据，阻塞读一次把流水线建立起来
-                    m_Context->CopyResource(writeTex, nv12.output.Get());
+                    m_Context->CopyResource(writeTex, nv12.outputSlots[dstSlot].texture.Get());
                     ok = ReadStagingPixels(writeTex, nv12.outputWidth, rows);
                     nv12.readbackPending = ok;
                     nv12.readbackHasUnflushed = false;
@@ -1898,7 +1957,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                     ok = ReadStagingPixels(readTex, nv12.outputWidth, rows);
                     if (ok)
                     {
-                        m_Context->CopyResource(writeTex, nv12.output.Get());
+                        m_Context->CopyResource(writeTex, nv12.outputSlots[dstSlot].texture.Get());
                         nv12.readbackHasUnflushed = true;
                     }
                     else
@@ -1912,7 +1971,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             }
             else
             {
-                m_Context->CopyResource(nv12.readback.Get(), nv12.output.Get());
+                m_Context->CopyResource(nv12.readback.Get(), nv12.outputSlots[dstSlot].texture.Get());
                 if (ReadStagingPixels(nv12.readback.Get(), nv12.outputWidth,
                                       static_cast<size_t>(nv12.outputHeight) * 3 / 2))
                 {
@@ -1982,6 +2041,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         outFrame.isHdr10Pq = false;
         outFrame.isNv12 = false;
         outFrame.nv12Texture.Reset();
+        outFrame.nv12Pin.reset();
         if (CaptureSecureDesktop(outFrame, captureCursor))
         {
             return true;
@@ -2000,10 +2060,18 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
 
         if (!m_Duplication)
         {
-            if (nowMs - m_LastDuplRetryMs >= 250)
+            const uint64_t retryIntervalMs = 250ULL << std::min<uint32_t>(m_DuplRetryFailures, 3U);
+            if (nowMs - m_LastDuplRetryMs >= retryIntervalMs)
             {
                 m_LastDuplRetryMs = nowMs;
-                InitDuplication();
+                if (InitDuplication())
+                {
+                    m_DuplRetryFailures = 0;
+                }
+                else
+                {
+                    ++m_DuplRetryFailures;
+                }
             }
             if (!m_Duplication)
             {
@@ -2030,9 +2098,18 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
             const uint64_t revision = (captureCursor && !m_LastFrameIsNv12) ? 0 : m_LastFrameRevision;
             if (m_LastFrameInGpu)
             {
-                outFrame.nv12Texture = m_Nv12.output;
+                auto& slot = m_Nv12.outputSlots[m_Nv12.activeOutputSlot];
+                outFrame.nv12Texture = slot.texture;
+                auto pin = slot.pin.lock();
+                if (!pin)
+                {
+                    pin = std::make_shared<int>(m_Nv12.activeOutputSlot);
+                    slot.pin = pin;
+                }
+                outFrame.nv12Pin = std::move(pin);
             }
-            else if (revision == 0 || revision != outFrame.pixelRevision)
+            else if (outFrame.pixels.size() != m_LastFramePixels.size() ||
+                     revision == 0 || revision != outFrame.pixelRevision)
             {
                 outFrame.pixels = m_LastFramePixels;
             }
@@ -2281,6 +2358,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                 m_DesktopRect.bottom = m_DesktopRect.top + m_Height;
                 m_StagingTex.Reset();
                 m_StagingFmt = DXGI_FORMAT_UNKNOWN;
+                PublishState();
             }
 
             bool outputNv12 = false;
@@ -2514,6 +2592,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                     if (HostSystemAgent::SyncThreadDesktopToInput(&m_CaptureDesk)) InitDuplication();
                     else ReleaseD3DResources();
                     m_LastDuplRetryMs = nowMs;
+                    m_DuplRetryFailures = 0;
                     m_GdiFallbackUntilMs = 0;
                 }
                 m_OnSecureDesktop = secure;

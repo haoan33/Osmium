@@ -130,6 +130,7 @@ namespace osmium
         std::string GetActiveEndpointString() const;
         std::string GetLocalEndpointString() const;
         std::string GetRemoteEndpointString() const;
+        bool IsSameSiteIpv6() const;
         uint16_t GetLocalPort() const { return m_ActiveLocalPort.load(); }
 
         void RecordRttMs(uint32_t rttMs)

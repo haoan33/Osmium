@@ -5,7 +5,10 @@
 #include <d3d11_1.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include <array>
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,6 +18,7 @@ namespace osmium
     {
         std::vector<uint8_t> pixels;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> nv12Texture;
+        std::shared_ptr<int> nv12Pin;
         int width = 0;
         int height = 0;
         int stride = 0;
@@ -50,18 +54,30 @@ namespace osmium
         bool CaptureNextFrame(CapturedFrame& outFrame, int initialWaitMs, bool preferPqHdr = false,
                               const std::atomic<bool>* privacyScreenActive = nullptr);
         bool OnSecureDesktop() const { return m_OnSecureDesktop.load(std::memory_order_relaxed); }
-        bool HasDesktopDuplication() const { return m_Duplication != nullptr; }
+        bool HasDesktopDuplication() const { return m_PublishedHasDuplication.load(std::memory_order_relaxed); }
         void RefreshOutputHdrState();
         bool RefreshOutputRefreshRate();
 
         int GetDisplayIndex() const { return m_DisplayIndex; }
-        int GetWidth() const { return m_Width; }
-        int GetHeight() const { return m_Height; }
-        int GetRefreshRate() const { return m_RefreshRateHz; }
-        RECT GetDesktopRect() const { return m_DesktopRect; }
-        const std::wstring& GetDeviceName() const { return m_DeviceName; }
-        bool IsOutputHdr() const { return m_OutputIsHdr && !m_OnSecureDesktop.load(std::memory_order_relaxed); }
-        float GetSdrWhiteScale() const { return m_SdrWhiteScale; }
+        int GetWidth() const { return m_PublishedWidth.load(std::memory_order_relaxed); }
+        int GetHeight() const { return m_PublishedHeight.load(std::memory_order_relaxed); }
+        int GetRefreshRate() const { return m_PublishedRefreshRateHz.load(std::memory_order_relaxed); }
+        RECT GetDesktopRect() const
+        {
+            std::lock_guard<std::mutex> lock(m_StateMutex);
+            return m_PublishedDesktopRect;
+        }
+        std::wstring GetDeviceName() const
+        {
+            std::lock_guard<std::mutex> lock(m_StateMutex);
+            return m_PublishedDeviceName;
+        }
+        bool IsOutputHdr() const
+        {
+            return m_PublishedOutputIsHdr.load(std::memory_order_relaxed) &&
+                !m_OnSecureDesktop.load(std::memory_order_relaxed);
+        }
+        float GetSdrWhiteScale() const { return m_PublishedSdrWhiteScale.load(std::memory_order_relaxed); }
 
     private:
         static constexpr int kMinCursorBoxSize = 64;
@@ -89,6 +105,8 @@ namespace osmium
         bool CaptureNv12(ID3D11Texture2D* source, bool keepOnGpu, bool captureCursor);
         bool FlushPendingNv12Readback();
         bool ReadStagingPixels(ID3D11Texture2D* texture, size_t rowBytes, size_t rows);
+        int AcquireFreeNv12Slot();
+        void PublishState();
         void QueryOutputHdrStateAndWhite(const wchar_t* gdiDeviceName, DXGI_COLOR_SPACE_TYPE dxgiColorSpace,
                                          bool& outIsHdr, float& outSdrScale) const;
 
@@ -110,6 +128,7 @@ namespace osmium
         uint64_t m_LastDxgiFrameOrGdiProbeMs = 0;
         uint32_t m_InitialHdrTimeouts = 0;
         uint32_t m_ConsecutiveDuplFailures = 0;
+        uint32_t m_DuplRetryFailures = 0;
 
         uint32_t m_TimeoutsSinceFrame = 0;
 
@@ -188,10 +207,16 @@ namespace osmium
             int uploadedHotY = 0;
             int uploadedGdiW = 0;
             int uploadedGdiH = 0;
+            static constexpr int kOutputSlots = 3;
+            struct OutputSlot
+            {
+                Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+                Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> view;
+                std::weak_ptr<int> pin;
+            };
             Microsoft::WRL::ComPtr<ID3D11VideoContext1> context;
             Microsoft::WRL::ComPtr<ID3D11VideoProcessor> processor;
             Microsoft::WRL::ComPtr<ID3D11VideoProcessorInputView> inputView;
-            Microsoft::WRL::ComPtr<ID3D11VideoProcessorOutputView> outputView;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> input;
             Microsoft::WRL::ComPtr<ID3D11RenderTargetView> inputRtv;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> cleanInput;
@@ -203,7 +228,8 @@ namespace osmium
             Microsoft::WRL::ComPtr<ID3D11VertexShader> cursorVs;
             Microsoft::WRL::ComPtr<ID3D11PixelShader> cursorPs;
             Microsoft::WRL::ComPtr<ID3D11Buffer> cursorCb;
-            Microsoft::WRL::ComPtr<ID3D11Texture2D> output;
+            std::array<OutputSlot, kOutputSlots> outputSlots;
+            int activeOutputSlot = 0;
             Microsoft::WRL::ComPtr<ID3D11Texture2D> readback;
 
 
@@ -254,5 +280,15 @@ namespace osmium
         int m_LastFrameWidth = 0;
         int m_LastFrameHeight = 0;
         bool m_HasLastFrame = false;
+
+        mutable std::mutex m_StateMutex;
+        RECT m_PublishedDesktopRect{0, 0, 1920, 1080};
+        std::wstring m_PublishedDeviceName;
+        std::atomic<bool> m_PublishedHasDuplication{false};
+        std::atomic<int> m_PublishedWidth{1920};
+        std::atomic<int> m_PublishedHeight{1080};
+        std::atomic<int> m_PublishedRefreshRateHz{0};
+        std::atomic<bool> m_PublishedOutputIsHdr{false};
+        std::atomic<float> m_PublishedSdrWhiteScale{1.0f};
     };
 }

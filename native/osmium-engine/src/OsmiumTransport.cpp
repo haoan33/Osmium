@@ -4062,6 +4062,61 @@ namespace osmium
         return m_RemotePeerHintStr;
     }
 
+    bool OsmiumTransport::IsSameSiteIpv6() const
+    {
+        if (!m_Connected.load(std::memory_order_acquire) ||
+            m_RelayMode.load(std::memory_order_acquire) ||
+            m_Route.load(std::memory_order_acquire) != static_cast<int32_t>(TransportRoute::PublicIPv6))
+        {
+            return false;
+        }
+        const SOCKET sock = m_ActiveSock.load(std::memory_order_acquire);
+        if (sock == INVALID_SOCKET) return false;
+
+        sockaddr_storage peer{};
+        {
+            std::lock_guard<std::mutex> lock(m_PeerAddrMutex);
+            peer = m_PeerDirectAddr;
+        }
+        if (peer.ss_family != AF_INET6) return false;
+        const auto& peer6 = reinterpret_cast<const sockaddr_in6&>(peer).sin6_addr;
+        if (IN6_IS_ADDR_LOOPBACK(&peer6) || IN6_IS_ADDR_LINKLOCAL(&peer6)) return true;
+
+        in6_addr local6{};
+        bool haveLocal = false;
+        sockaddr_storage local{};
+        int localLen = sizeof(local);
+        if (getsockname(sock, reinterpret_cast<sockaddr*>(&local), &localLen) == 0 &&
+            local.ss_family == AF_INET6)
+        {
+            local6 = reinterpret_cast<const sockaddr_in6&>(local).sin6_addr;
+            haveLocal = !IN6_IS_ADDR_UNSPECIFIED(&local6);
+        }
+        if (!haveLocal)
+        {
+            std::string epStr;
+            {
+                std::lock_guard<std::mutex> sl(m_StatsMutex);
+                epStr = m_LocalEndpointStr;
+            }
+            if (!epStr.empty() && epStr.front() == '[')
+            {
+                const size_t closePos = epStr.find(']');
+                if (closePos != std::string::npos && closePos > 1)
+                {
+                    std::string ipOnly = epStr.substr(1, closePos - 1);
+                    const size_t zonePos = ipOnly.find('%');
+                    if (zonePos != std::string::npos) ipOnly.resize(zonePos);
+                    haveLocal = (inet_pton(AF_INET6, ipOnly.c_str(), &local6) == 1) &&
+                                !IN6_IS_ADDR_UNSPECIFIED(&local6);
+                }
+            }
+        }
+        if (!haveLocal) return false;
+        if ((peer6.s6_addr[0] & 0xFE) == 0xFC && (local6.s6_addr[0] & 0xFE) == 0xFC) return true;
+        return std::memcmp(peer6.s6_addr, local6.s6_addr, 6) == 0;
+    }
+
     void OsmiumTransport::GetPacketStats(uint64_t& outReceived, uint64_t& outLost) const
     {
         outReceived = m_RecvPacketCount.load(std::memory_order_relaxed);
