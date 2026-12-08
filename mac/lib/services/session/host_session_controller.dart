@@ -1663,8 +1663,8 @@ class HostSessionController extends ChangeNotifier {
         maxHeight: rt.info.height,
         maxFps: reqHz,
         maxBitrateKbps:
-            !punched && (maxBitrateKbps <= 0 || maxBitrateKbps > 16000)
-            ? 16000
+            !punched && (maxBitrateKbps <= 0 || maxBitrateKbps > 50000)
+            ? 50000
             : maxBitrateKbps,
         codec: HostCaptureConfig.codecId(settings.hostCodec),
         encoder: settings.hostEncoderMode.index,

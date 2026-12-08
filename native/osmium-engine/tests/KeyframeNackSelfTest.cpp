@@ -70,6 +70,13 @@ int main()
         rate = probe.Observe(now, 40, 0, rate, rate, rate, 20000, false, false);
     assert(rate == 20000);
 
+    // LAN Wi-Fi probe must recover swiftly even with static traffic and FEC-tolerable ~1.2% loss.
+    probe.Reset(0);
+    rate = 10000;
+    for (uint64_t now = 250; now <= 10000; now += 250)
+        rate = probe.Observe(now, 8, 12, 1200, rate, rate, 100000, true, false, true);
+    assert(rate >= 60000);
+
     probe.Reset(0);
     assert(probe.Observe(250, 180, 0, 4000, 4000, 4000, 6000, false, false) == 4000);
     rate = probe.Observe(750, 180, 0, 4000, 4000, 4000, 6000, false, false);

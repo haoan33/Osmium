@@ -414,7 +414,7 @@ namespace osmium
         if (clamped == m_ActiveBitrateKbps) return;
         const int64_t bps = static_cast<int64_t>(clamped) * 1000LL;
         m_CodecCtx->bit_rate = bps;
-        m_CodecCtx->rc_max_rate = m_IsWanRoute ? ((bps * 23LL) / 20LL) : ((bps * 6LL) / 5LL);
+        m_CodecCtx->rc_max_rate = m_IsWanRoute ? ((bps * 23LL) / 20LL) : ((bps * 135LL) / 100LL);
 
 
         m_CodecCtx->rc_buffer_size = ComputeVbvBufferBits(clamped, m_ActiveFps, m_IsWanRoute);
@@ -926,7 +926,7 @@ namespace osmium
         ctx->bit_rate = static_cast<int64_t>(targetBitrateKbps) * 1000LL;
 
 
-        ctx->rc_max_rate = m_IsWanRoute ? ((ctx->bit_rate * 23LL) / 20LL) : ((ctx->bit_rate * 6LL) / 5LL);
+        ctx->rc_max_rate = m_IsWanRoute ? ((ctx->bit_rate * 23LL) / 20LL) : ((ctx->bit_rate * 135LL) / 100LL);
         ctx->rc_buffer_size = ComputeVbvBufferBits(bitrateKbps, fps, m_IsWanRoute);
         ctx->rc_initial_buffer_occupancy = (ctx->rc_buffer_size * 3) / 4;
 
@@ -986,7 +986,7 @@ namespace osmium
         const bool isQsv = (name.find("qsv") != std::string::npos);
         if (isNvenc)
         {
-            av_opt_set(ctx->priv_data, "preset", compatMode ? "p1" : "p3", 0);
+            av_opt_set(ctx->priv_data, "preset", "p1", 0);
             av_opt_set(ctx->priv_data, "tune", compatMode ? "ll" : "ull", 0);
             av_opt_set(ctx->priv_data, "rc", "vbr", 0);
             av_opt_set(ctx->priv_data, "zerolatency", "1", 0);
@@ -997,12 +997,6 @@ namespace osmium
             }
             av_opt_set(ctx->priv_data, "b_ref_mode", "disabled", 0);
 
-
-            if (!compatMode)
-            {
-                av_opt_set(ctx->priv_data, "spatial-aq", "1", 0);
-                av_opt_set_int(ctx->priv_data, "aq-strength", 8, 0);
-            }
             if (yuv444Used && name == "hevc_nvenc")
             {
                 av_opt_set(ctx->priv_data, "profile", "rext", 0);

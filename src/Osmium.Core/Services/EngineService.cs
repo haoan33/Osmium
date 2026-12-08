@@ -251,8 +251,8 @@ public sealed class EngineService : IDisposable
         bool active = s.AdvancedSettingsUnlocked;
 
         CloudRelayTransport.ConfigureAdvancedTuning(
-            active ? s.AdvRelayMaxVideoQueueKb : 512,
-            active ? s.AdvRelaySendWindowMaxKb : 1024,
+            active ? s.AdvRelayMaxVideoQueueKb : 1024,
+            active ? s.AdvRelaySendWindowMaxKb : 2048,
             active ? s.AdvRelaySilenceTimeoutMs : 4000);
 
         if (!_initialized) return;

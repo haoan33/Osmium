@@ -2930,9 +2930,9 @@ namespace osmium
         {
             m_WinStartMs = nowMs;
         }
-        else if (nowMs - m_WinStartMs >= 1000ULL)
+        else if (nowMs - m_WinStartMs >= 500ULL)
         {
-            if (nowMs - m_WinStartMs >= 2000ULL)
+            if (nowMs - m_WinStartMs >= 1000ULL)
             {
                 m_PrevWinRecv = 0;
                 m_PrevWinLost = 0;
@@ -2949,7 +2949,7 @@ namespace osmium
         m_WinRecv += 1;
         m_WinLost += newlyLost;
         const uint64_t winTotal = m_WinRecv + m_PrevWinRecv + m_WinLost + m_PrevWinLost;
-        const uint32_t pctX100 = (winTotal > 0)
+        const uint32_t pctX100 = (winTotal >= 16)
                                      ? static_cast<uint32_t>((std::min<uint64_t>)(
                                          10000ULL, ((m_WinLost + m_PrevWinLost) * 10000ULL) / winTotal))
                                      : 0U;

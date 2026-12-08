@@ -914,7 +914,7 @@ public sealed partial class P2PCoordinator : IDisposable
     private int GetEffectiveRelayMaxBitrateKbps()
     {
         var s = _settings.Settings;
-        return s.AdvancedSettingsUnlocked ? Math.Clamp(s.AdvRelayMaxBitrateKbps, 2000, 60000) : 16000;
+        return s.AdvancedSettingsUnlocked ? Math.Clamp(s.AdvRelayMaxBitrateKbps, 2000, 60000) : 50000;
     }
 
     private static (IntPtr Handle, string CandidatesJson) CreateSessionTransport(string? stunHost, ushort stunPort,

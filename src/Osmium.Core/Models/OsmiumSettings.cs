@@ -882,13 +882,13 @@ public sealed class OsmiumSettings
     {
         get;
         set;
-    } = 512;
+    } = 1024;
 
     public int AdvRelaySendWindowMaxKb
     {
         get;
         set;
-    } = 1024;
+    } = 2048;
 
     public int AdvRelayConnectTimeoutMs
     {
@@ -906,7 +906,7 @@ public sealed class OsmiumSettings
     {
         get;
         set;
-    } = 16000;
+    } = 50000;
 
     public int AdvSwapChainBufferCount
     {
@@ -956,11 +956,11 @@ public sealed class OsmiumSettings
         AdvRelayAutoUpgradeP2p = true;
         AdvRelayUpgradeInitialDelaySec = 1;
         AdvRelayUpgradeIntervalSec = 15;
-        AdvRelayMaxVideoQueueKb = 512;
-        AdvRelaySendWindowMaxKb = 1024;
+        AdvRelayMaxVideoQueueKb = 1024;
+        AdvRelaySendWindowMaxKb = 2048;
         AdvRelayConnectTimeoutMs = 12000;
         AdvRelaySilenceTimeoutMs = 4000;
-        AdvRelayMaxBitrateKbps = 16000;
+        AdvRelayMaxBitrateKbps = 50000;
         AdvSwapChainBufferCount = 2;
         AdvPresentSyncMode = 0;
         AdvSwDecodeThreads = 4;

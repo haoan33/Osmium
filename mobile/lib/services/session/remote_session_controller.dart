@@ -1440,8 +1440,9 @@ class RemoteSessionController extends ChangeNotifier {
       );
 
       OsmiumSettings authSettingsFor(bool relay) {
-        if (useCustomAliyunRelay) return effectiveSettings;
-        final limit = signaling.relayBitrateLimitKbps(sid);
+        final limit = useCustomAliyunRelay
+            ? 50000
+            : signaling.relayBitrateLimitKbps(sid);
         return relay && effectiveSettings.streamBitrateKbps > limit
             ? effectiveSettings.copyWith(autoBitrate: false, desiredBitrateKbps: limit)
             : effectiveSettings;
@@ -2893,7 +2894,9 @@ class RemoteSessionController extends ChangeNotifier {
       bitrateKbps: onRelay
           ? baseBitrateKbps.clamp(
               1,
-              signaling.relayBitrateLimitKbps(_sessionId),
+              settings.useCustomAliyunRelay
+                  ? 50000
+                  : signaling.relayBitrateLimitKbps(_sessionId),
             )
           : baseBitrateKbps,
       hdr: settings.enableHdr,

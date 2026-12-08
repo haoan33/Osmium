@@ -1463,7 +1463,7 @@ public sealed partial class SignalingClient : IDisposable
     }
 
     public int RelayBitrateLimitKbps(string sessionId) =>
-        _relayBitrates.TryGetValue(sessionId, out var current) ? current.Kbps : 16000;
+        _relayBitrates.TryGetValue(sessionId, out var current) ? current.Kbps : 50000;
 
     internal void ActivatePreparedRelay(RelayFallbackEventArgs route)
     {

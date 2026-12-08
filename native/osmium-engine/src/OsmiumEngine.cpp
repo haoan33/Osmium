@@ -305,7 +305,7 @@ namespace
             return value > 0 ? std::min(value, limit) : limit;
         };
         constexpr int32_t supportedMaxFps = 240;
-        constexpr int32_t supportedRelayMaxBitrateKbps = 16000;
+        constexpr int32_t supportedRelayMaxBitrateKbps = 50000;
         const int32_t supportedMaxBitrateKbps =
             route == static_cast<int32_t>(TransportRoute::CloudRelay)
                 ? std::clamp(config.relayMaxBitrateKbps > 0 ? config.relayMaxBitrateKbps : supportedRelayMaxBitrateKbps,
@@ -1406,6 +1406,8 @@ namespace
         uint32_t baselineRttMs = 0;
         uint32_t highRttMildStreak = 0;
         uint32_t highRttSevereStreak = 0;
+        uint32_t lanHighLossStreak = 0;
+        uint64_t lastPipelineInitMs = 0;
         uint64_t lastCongestionCutMs = 0;
         int32_t wanLossEpisodeKbps = 0;
         uint32_t wanLossEpisodePermille = 0;
@@ -1688,6 +1690,8 @@ namespace
             configuredBitrateKbps = settings.bitrateKbps;
             effectiveBitrateKbps = openBitrateKbps;
             pipelineInitialized = true;
+            lastPipelineInitMs = NowMillis();
+            lanHighLossStreak = 0;
             if (!preserveCongestion)
             {
                 ctx->congestionLevel.store(0, std::memory_order_relaxed);
@@ -1896,6 +1900,7 @@ namespace
                 }
                 NotifyHostStatusDirty(ctx);
                 baselineRttMs = highRttSevereStreak = highRttMildStreak = 0;
+                lanHighLossStreak = 0;
                 wanLossEpisodeKbps = 0;
                 wanLossEpisodePermille = wanPathLossPermille = 0;
                 lastFeedbackSeq = ctx->clientFeedbackSeq.load(std::memory_order_acquire);
@@ -1927,7 +1932,7 @@ namespace
                 const int32_t curRoute = ctx->transport->GetTransportRoute();
                 const bool curLan = (curRoute == static_cast<int32_t>(TransportRoute::LanIPv4));
                 const bool curRelay = (curRoute == static_cast<int32_t>(TransportRoute::CloudRelay));
-                if (configuredBitrateKbps < effectiveBitrateKbps || curLan)
+                if (configuredBitrateKbps < effectiveBitrateKbps || curLan || curRelay)
                 {
                     effectiveBitrateKbps = configuredBitrateKbps;
                     bitrateProbe.Reset(nowMs);
@@ -2170,12 +2175,27 @@ namespace
                 const bool fecOn = !relayRoute &&
                     ctx->clientSupportsFec.load(std::memory_order_relaxed) &&
                     GetAdvancedTuning().hostFecMode.load(std::memory_order_relaxed) != 1;
+                const bool inWarmup = lastPipelineInitMs != 0 && nowMs >= lastPipelineInitMs &&
+                    (nowMs - lastPipelineInitMs) < 1500ULL;
+                const bool lanFlatRtt = lanRoute && highRttMildStreak == 0 &&
+                    (baselineRttMs == 0 || rttMs < baselineRttMs + 45U);
+                if (lanRoute && fecOn && !inWarmup && lossPermille >= 100U)
+                {
+                    ++lanHighLossStreak;
+                }
+                else
+                {
+                    lanHighLossStreak = 0;
+                }
                 const bool severeCongestion = wanP2pRoute
                     ? (wanDelaySevere || wanLossPermille > 100U)
                     : (fecOn
-                           ? ((lossPermille >= 100U) ||
-                               (lossPermille >= 30U && highRttMildStreak >= 2U) ||
-                               (highRttSevereStreak >= 3U))
+                           ? (inWarmup
+                                  ? (highRttSevereStreak >= 3U)
+                                  : (highRttSevereStreak >= 3U ||
+                                     (lossPermille >= 30U && highRttMildStreak >= 2U) ||
+                                     (!lanFlatRtt && lossPermille >= 100U) ||
+                                     (lanFlatRtt && lanHighLossStreak >= 3U)))
                            : ((lossPermille >= 25U) ||
                                (highRttSevereStreak >= 3U)));
                 const bool mildCongestion =
@@ -2183,7 +2203,7 @@ namespace
                     (wanP2pRoute
                          ? (wanDelayMild || wanLossPermille >= 20U)
                          : (fecOn
-                                ? ((lossPermille >= 50U) ||
+                                ? ((lossPermille >= (lanFlatRtt ? 60U : 50U)) ||
                                     (lossPermille >= 15U && highRttMildStreak >= 1U) ||
                                     (highRttMildStreak >= 3U))
                                 : ((lossPermille >= 6U) ||
@@ -2191,7 +2211,7 @@ namespace
 
                 if (severeCongestion)
                 {
-                    const int32_t rollback = bitrateProbe.Interrupt(nowMs, effectiveBitrateKbps);
+                    const int32_t rollback = bitrateProbe.Interrupt(nowMs, effectiveBitrateKbps, lanRoute);
                     cleanSinceMs = 0;
                     ctx->congestionLevel.store(2, std::memory_order_relaxed);
                     const bool wanLossCut = wanP2pRoute && !wanDelaySevere;
@@ -2213,7 +2233,7 @@ namespace
                         const int32_t nextKbps = std::min(rollback, cutKbps);
                         if (nextKbps < effectiveBitrateKbps)
                         {
-                            bitrateProbe.Cut(nowMs);
+                            bitrateProbe.Cut(nowMs, lanRoute);
                             effectiveBitrateKbps = nextKbps;
                             ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                             OSM_LOG_WARN(
@@ -2236,11 +2256,14 @@ namespace
                 }
                 else if (mildCongestion)
                 {
-                    const int32_t rollback = bitrateProbe.Interrupt(nowMs, effectiveBitrateKbps);
+                    const int32_t rollback = bitrateProbe.Interrupt(nowMs, effectiveBitrateKbps, lanRoute);
                     cleanSinceMs = 0;
                     ctx->congestionLevel.store(1, std::memory_order_relaxed);
-                    // On WAN, 2-10% loss without queue growth only holds the bitrate.
-                    const bool mildCuts = wanDelayMild || (!wanP2pRoute && (lossPermille >= 20U || sendPressure));
+                    // On WAN and FEC-protected flat-RTT LAN bursts, loss without queue growth holds bitrate.
+                    const bool mildCuts = wanDelayMild ||
+                        (!wanP2pRoute && !inWarmup &&
+                         (sendPressure || (!lanFlatRtt && lossPermille >= 20U) ||
+                          (lanFlatRtt && !fecOn && lossPermille >= 20U)));
                     const uint64_t mildCutGapMs = bitrateChangeForcesIdr ? 2500ULL : 1200ULL;
                     if (mildCuts && (lastCongestionCutMs == 0 || (nowMs - lastCongestionCutMs) >= mildCutGapMs))
                     {
@@ -2254,7 +2277,7 @@ namespace
                             ((effectiveBitrateKbps - nextKbps) * 100 >= effectiveBitrateKbps * 12);
                         if (nextKbps < effectiveBitrateKbps && (!bitrateChangeForcesIdr || significantDelta))
                         {
-                            bitrateProbe.Cut(nowMs);
+                            bitrateProbe.Cut(nowMs, lanRoute);
                             effectiveBitrateKbps = nextKbps;
                             ctx->encoder.UpdateBitrate(effectiveBitrateKbps);
                             OSM_LOG_INFO(
@@ -2280,13 +2303,13 @@ namespace
                     }
                     const uint32_t probeLoss = wanP2pRoute ? wanLossPermille : lossPermille;
                     const int probeTrafficKbps =
-                        (lanRoute && !sendPressure && lossPermille < 6U &&
+                        (lanRoute && !sendPressure && lossPermille <= 18U &&
                          effectiveBitrateKbps < configuredBitrateKbps)
                             ? std::max(trafficKbps, effectiveBitrateKbps)
                             : trafficKbps;
                     const int32_t nextKbps = bitrateProbe.Observe(nowMs, rttMs, probeLoss, probeTrafficKbps,
                         effectiveBitrateKbps, ctx->encoder.GetActiveBitrateKbps(), configuredBitrateKbps,
-                        bitrateChangeForcesIdr, sendPressure);
+                        bitrateChangeForcesIdr, sendPressure, lanRoute);
                     if (nextKbps != effectiveBitrateKbps)
                     {
                         effectiveBitrateKbps = nextKbps;
@@ -2613,10 +2636,11 @@ namespace
                             const uint64_t lanBurstBits =
                                 static_cast<uint64_t>(ep.data.size() + parityTotal * maxChunkPayload +
                                                       (totalChunks + parityTotal) * 64ULL) * 8ULL;
-                            const uint64_t lanTargetWindowUs = std::clamp<uint64_t>(
-                                frameIntervalUs / 3ULL, 2200ULL, 4500ULL);
+                            const uint64_t lanTargetWindowUs = (ep.isKeyFrame && totalChunks >= 20)
+                                ? std::clamp<uint64_t>((frameIntervalUs * 3ULL) / 2ULL, 8000ULL, 16000ULL)
+                                : std::clamp<uint64_t>((frameIntervalUs * 2ULL) / 3ULL, 4000ULL, 9000ULL);
                             const uint64_t lanBurstRateKbps = std::max<uint64_t>(
-                                static_cast<uint64_t>(std::max(1000, effectiveBitrateKbps)) * 2ULL,
+                                static_cast<uint64_t>(std::max(1000, effectiveBitrateKbps)),
                                 (lanBurstBits * 1000ULL) / std::max<uint64_t>(1000ULL, lanTargetWindowUs));
                             const uint64_t framePaceRateKbps = paceWan
                                 ? video::WanPacingRateKbps(effectiveBitrateKbps, congLevel)
@@ -3017,8 +3041,8 @@ namespace
                     const uint64_t peerRttMs = std::max<uint64_t>(
                         ctx->transport->GetLastRttMs(),
                         ctx->clientFeedbackRttMs.load(std::memory_order_relaxed));
-                    const uint64_t baseCooldownMs = (cong >= 2) ? 800ULL : (cong == 1 ? 550ULL : 280ULL);
-                    const uint64_t rttFloorMs = std::clamp<uint64_t>(peerRttMs + 160ULL, 280ULL, 900ULL);
+                    const uint64_t baseCooldownMs = (cong >= 2) ? 1000ULL : (cong == 1 ? 700ULL : 450ULL);
+                    const uint64_t rttFloorMs = std::clamp<uint64_t>(peerRttMs + 160ULL, 450ULL, 1000ULL);
                     const uint64_t cooldownMs = std::max(baseCooldownMs, rttFloorMs);
                     const uint64_t lastKeyMs = std::max(
                         ctx->lastKeyFrameEmitMs.load(std::memory_order_relaxed),

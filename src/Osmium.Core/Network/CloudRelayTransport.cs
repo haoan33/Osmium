@@ -22,8 +22,8 @@ public sealed class CloudRelayTransport : IDisposable
 
     private const int MaxPacketBytes = 32768;
     private const int MaxBatchPayloadBytes = 36864;
-    private const int DefaultMaxQueuedVideoBytes = 512 * 1024;
-    private const int DefaultMaxSendWindowBytes = 1024 * 1024;
+    private const int DefaultMaxQueuedVideoBytes = 1024 * 1024;
+    private const int DefaultMaxSendWindowBytes = 2048 * 1024;
     private const int DefaultSilenceTimeoutMs = 4000;
     private const int MaxQueuedAudioPackets = 8;
     private const int MaxIncomingFrameBytes = 131072;

@@ -277,11 +277,11 @@ public sealed partial class SettingsPage : Page
         s.AdvKcpWndSize = ReadClampedInt(AdvKcpWndSizeBox, 128, 32, 512);
         s.AdvRelayUpgradeInitialDelaySec = ReadClampedInt(AdvRelayUpgradeDelayBox, 1, 1, 120);
         s.AdvRelayUpgradeIntervalSec = ReadClampedInt(AdvRelayUpgradeIntervalBox, 15, 10, 180);
-        s.AdvRelayMaxVideoQueueKb = ReadClampedInt(AdvRelayMaxVideoQueueBox, 512, 128, 2048);
-        s.AdvRelaySendWindowMaxKb = ReadClampedInt(AdvRelaySendWindowBox, 1024, 256, 4096);
+        s.AdvRelayMaxVideoQueueKb = ReadClampedInt(AdvRelayMaxVideoQueueBox, 1024, 128, 2048);
+        s.AdvRelaySendWindowMaxKb = ReadClampedInt(AdvRelaySendWindowBox, 2048, 256, 4096);
         s.AdvRelayConnectTimeoutMs = ReadClampedInt(AdvRelayConnectTimeoutBox, 12000, 4000, 30000);
         s.AdvRelaySilenceTimeoutMs = ReadClampedInt(AdvRelaySilenceTimeoutBox, 4000, 2000, 15000);
-        s.AdvRelayMaxBitrateKbps = ReadClampedInt(AdvRelayMaxBitrateBox, 16000, 2000, 60000);
+        s.AdvRelayMaxBitrateKbps = ReadClampedInt(AdvRelayMaxBitrateBox, 50000, 2000, 60000);
         s.AdvSwDecodeThreads = ReadClampedInt(AdvSwDecodeThreadsBox, 4, 0, 16);
 
         App.Engine.SettingsService.SaveSettings();

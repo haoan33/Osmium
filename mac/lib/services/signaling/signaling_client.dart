@@ -1753,7 +1753,7 @@ class SignalingClient {
   }
 
   int relayBitrateLimitKbps(String sessionId) =>
-      _relayBitrates[sessionId.toUpperCase()]?.$2 ?? 16000;
+      _relayBitrates[sessionId.toUpperCase()]?.$2 ?? 50000;
 
   void _setRelayBitrate(String sessionId, String route, Object? kbps, {bool initial = false}) {
     if (sessionId.length != 32 || route.isEmpty || kbps is! int || kbps < 1 || kbps > 100000) return;
