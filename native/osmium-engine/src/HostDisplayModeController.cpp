@@ -203,49 +203,6 @@ namespace osmium
             }
         }
 
-        void WaitAndRestoreDpiEntries(const std::vector<std::pair<std::wstring, int32_t>>& entries)
-        {
-            if (entries.empty()) return;
-            const uint64_t waitDeadline = NowMillis() + 1500ULL;
-            while (NowMillis() < waitDeadline)
-            {
-                bool allActive = true;
-                for (const auto& [gdiName, pct] : entries)
-                {
-                    if (gdiName.empty() || pct <= 0) continue;
-                    int32_t curPct = 0;
-                    if (!HostDisplayModeController::QueryDpiScalePercent(gdiName, curPct))
-                    {
-                        allActive = false;
-                        break;
-                    }
-                }
-                if (allActive) break;
-                Sleep(60);
-            }
-
-            for (const auto& [gdiName, pct] : entries)
-            {
-                if (!gdiName.empty() && pct > 0)
-                {
-                    HostDisplayModeController::SetDpiScalePercent(gdiName, pct);
-                }
-            }
-
-            // Windows PnP / DWM may asynchronously re-apply a cached topology DPI shortly after
-            // unplugging a virtual monitor; verify and re-apply once if it drifted.
-            Sleep(250);
-            for (const auto& [gdiName, pct] : entries)
-            {
-                if (gdiName.empty() || pct <= 0) continue;
-                int32_t curPct = 0;
-                if (HostDisplayModeController::QueryDpiScalePercent(gdiName, curPct) && curPct != pct)
-                {
-                    HostDisplayModeController::SetDpiScalePercent(gdiName, pct);
-                }
-            }
-        }
-
         void ReleaseGlobalSnapshotRef()
         {
             std::lock_guard<std::mutex> lock(g_SavedStateMutex);
@@ -706,6 +663,50 @@ namespace osmium
                      gdiDeviceName.c_str(), kWindowsDpiScales[bestIdx], targetRel);
         if (outAppliedPercent) *outAppliedPercent = kWindowsDpiScales[bestIdx];
         return true;
+    }
+
+    void HostDisplayModeController::WaitAndRestoreDpiEntries(
+        const std::vector<std::pair<std::wstring, int32_t>>& entries)
+    {
+        if (entries.empty()) return;
+        const uint64_t waitDeadline = NowMillis() + 1500ULL;
+        while (NowMillis() < waitDeadline)
+        {
+            bool allActive = true;
+            for (const auto& [gdiName, pct] : entries)
+            {
+                if (gdiName.empty() || pct <= 0) continue;
+                int32_t curPct = 0;
+                if (!QueryDpiScalePercent(gdiName, curPct))
+                {
+                    allActive = false;
+                    break;
+                }
+            }
+            if (allActive) break;
+            Sleep(60);
+        }
+
+        for (const auto& [gdiName, pct] : entries)
+        {
+            if (!gdiName.empty() && pct > 0)
+            {
+                SetDpiScalePercent(gdiName, pct);
+            }
+        }
+
+        // Windows PnP / DWM may asynchronously re-apply a cached topology DPI shortly after
+        // unplugging a virtual monitor; verify and re-apply once if it drifted.
+        Sleep(250);
+        for (const auto& [gdiName, pct] : entries)
+        {
+            if (gdiName.empty() || pct <= 0) continue;
+            int32_t curPct = 0;
+            if (QueryDpiScalePercent(gdiName, curPct) && curPct != pct)
+            {
+                SetDpiScalePercent(gdiName, pct);
+            }
+        }
     }
 
     void HostDisplayModeController::CaptureOriginalStateOnceLocked(

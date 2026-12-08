@@ -121,6 +121,7 @@ namespace osmium
         static bool ApplyPhysicalDevMode(const std::wstring& gdiDeviceName, const DEVMODEW& mode);
         static bool QueryDpiScalePercent(const std::wstring& gdiDeviceName, int32_t& outScalePercent);
         static bool SetDpiScalePercent(const std::wstring& gdiDeviceName, int32_t targetScalePercent, int32_t* outAppliedPercent = nullptr);
+        static void WaitAndRestoreDpiEntries(const std::vector<std::pair<std::wstring, int32_t>>& entries);
 
         void CaptureOriginalStateOnceLocked(
             int32_t requestedDisplayIndex,
