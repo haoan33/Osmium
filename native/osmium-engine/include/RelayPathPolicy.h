@@ -2,7 +2,6 @@
 
 #include "OsmiumProtocol.h"
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -181,7 +180,8 @@ namespace osmium::relaypath
             }
             const uint64_t total = totalRecv + totalLost;
             if (total == 0 || totalLost == 0) return 0U;
-            return static_cast<uint32_t>((std::min)<uint64_t>(10000ULL, (totalLost * 10000ULL) / total));
+            const uint64_t pct = (totalLost * 10000ULL) / total;
+            return pct >= 10000ULL ? 10000U : static_cast<uint32_t>(pct);
         }
 
         uint64_t lastSlot = 0;
