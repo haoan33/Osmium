@@ -26,6 +26,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         private const val TP_TWO_PINCH = 2
 
         private const val TAP_SLOP = 24f
+        private const val TWO_FINGER_TAP_SLOP = 34f
+        private const val TWO_FINGER_TAP_MAX_SPAN_DELTA = 20f
+        private const val TWO_FINGER_TAP_MAX_MS = 350L
+        private const val TWO_FINGER_PHYSICAL_CLICK_WINDOW_MS = 180L
         private const val TAP_DRAG_ARM_WINDOW_MS = 230L
         private const val DOUBLE_TAP_MAX_DIST = 260f
         private const val PINCH_LOCK_SPAN_DELTA = 20f
@@ -59,7 +63,9 @@ class InputCaptureBridge : EventChannel.StreamHandler {
     private var tpDownTimeMs = 0L
     private var tpMaxPointers = 0
     private var tpMoved = false
+    private var tpMovedReason = ""
     private var tpPhysicalClickOccurred = false
+    private var tpPhysicalRemappedPrimaryToRight = false
     private var tpTapDragging = false
     private var pendingSingleTapAtMs = 0L
     private var pendingSingleTapX = 0f
@@ -483,11 +489,36 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         val now = SystemClock.uptimeMillis()
 
         // Physical clickpad buttons always pass through directly.
-        if (event.buttonState != 0 || action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE) {
-            val effectiveButtons = when (action) {
+        // On a buttonpad, pressing the physical switch with two fingers generates BUTTON_PRIMARY;
+        // remap that to BUTTON_SECONDARY (right click) when it starts as a 2-finger click.
+        if (event.buttonState != 0 ||
+            action == MotionEvent.ACTION_BUTTON_PRESS ||
+            action == MotionEvent.ACTION_BUTTON_RELEASE ||
+            tpPhysicalRemappedPrimaryToRight
+        ) {
+            val rawButtons = when (action) {
                 MotionEvent.ACTION_BUTTON_PRESS -> event.buttonState or event.actionButton
                 MotionEvent.ACTION_BUTTON_RELEASE -> event.buttonState and event.actionButton.inv()
                 else -> event.buttonState
+            }
+            val isPrimaryDown = (rawButtons and MotionEvent.BUTTON_PRIMARY) != 0
+            if (isPrimaryDown && !tpPhysicalRemappedPrimaryToRight) {
+                val twoFingersReady = event.pointerCount == 2 ||
+                    (tpMaxPointers == 2 && !tpMoved && (now - tpDownTimeMs) <= TWO_FINGER_PHYSICAL_CLICK_WINDOW_MS)
+                if (twoFingersReady && (lastMouseButtons and MotionEvent.BUTTON_PRIMARY) == 0) {
+                    tpPhysicalRemappedPrimaryToRight = true
+                    Log.d(TAG, "2f physical click remapped PRIMARY -> SECONDARY pointers=${event.pointerCount}")
+                }
+            }
+            val effectiveButtons = if (tpPhysicalRemappedPrimaryToRight) {
+                if (isPrimaryDown) {
+                    (rawButtons and MotionEvent.BUTTON_PRIMARY.inv()) or MotionEvent.BUTTON_SECONDARY
+                } else {
+                    tpPhysicalRemappedPrimaryToRight = false
+                    rawButtons
+                }
+            } else {
+                rawButtons
             }
             if (effectiveButtons != 0) {
                 tpPhysicalClickOccurred = true
@@ -507,6 +538,7 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 tpDownTimeMs = now
                 tpMaxPointers = 1
                 tpMoved = false
+                tpMovedReason = ""
                 tpPhysicalClickOccurred = event.buttonState != 0
                 tpTwoFingerMode = TP_TWO_UNDECIDED
                 tpStartSpan = 0f
@@ -573,7 +605,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     tpScrollAccumX = 0f
                     tpScrollAccumY = 0f
                     tpPinchAccum = 0f
-                    if (now - tpDownTimeMs < 160L) tpMoved = false
+                    if (now - tpDownTimeMs < 160L) {
+                        tpMoved = false
+                        tpMovedReason = ""
+                    }
                 } else if (count >= 3) {
                     if (tpTwoFingerMode == TP_TWO_PINCH) {
                         emitTouchpadGesture("pinch_zoom_end")
@@ -624,8 +659,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                 val totalDy = cy - tpStartCentroidY
                 val totalDist = hypot(totalDx, totalDy)
 
-                if (totalDist > TAP_SLOP) {
+                val tapSlop = if (tpMaxPointers >= 2) TWO_FINGER_TAP_SLOP else TAP_SLOP
+                if (totalDist > tapSlop && !tpMoved) {
                     tpMoved = true
+                    tpMovedReason = "dist=${totalDist.roundToInt()}(cnt=$count,max=$tpMaxPointers)"
                 }
 
                 when (count) {
@@ -659,8 +696,9 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                             val spanDelta = span - tpPrevSpan
                             tpPrevSpan = span
                             val totalSpanDelta = span - tpStartSpan
-                            if (abs(totalSpanDelta) >= 14f) {
+                            if (abs(totalSpanDelta) >= TWO_FINGER_TAP_MAX_SPAN_DELTA && !tpMoved) {
                                 tpMoved = true
+                                tpMovedReason = "span=${abs(totalSpanDelta).roundToInt()}"
                             }
 
                             var justLockedPinch = false
@@ -695,6 +733,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                                 val wheelY = (tpScrollAccumY * 2.2f).roundToInt()
                                 val wheelX = (-tpScrollAccumX * 2.0f).roundToInt()
                                 if (abs(wheelY) >= 8 || abs(wheelX) >= 8) {
+                                    if (!tpMoved) {
+                                        tpMoved = true
+                                        tpMovedReason = "scroll(${wheelX},${wheelY})"
+                                    }
                                     sink.success(
                                         mapOf(
                                             "kind" to "pointer_wheel",
@@ -761,6 +803,12 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                     )
                 }
                 val (cx, cy) = computeCentroid(event, excludeIndex = event.actionIndex)
+                if (tpMaxPointers == 2 && remaining == 1) {
+                    // Re-anchor tap origin to the remaining finger so any micro-event before ACTION_UP
+                    // does not compare the single finger against the old 2-finger midpoint (~half-span jump).
+                    tpStartCentroidX = cx
+                    tpStartCentroidY = cy
+                }
                 tpPrevCentroidX = cx
                 tpPrevCentroidY = cy
                 tpPrevPointerCount = remaining
@@ -820,15 +868,23 @@ class InputCaptureBridge : EventChannel.StreamHandler {
                         1 -> if (elapsed <= 260L) {
                             schedulePendingSingleTap(now, tpPrevCentroidX, tpPrevCentroidY)
                         }
-                        2 -> if (elapsed <= 300L) {
+                        2 -> if (elapsed <= TWO_FINGER_TAP_MAX_MS) {
                             cancelPendingSingleTap()
                             emitSyntheticClick(3)
+                            Log.d(TAG, "2f-tap RIGHT_CLICK elapsed=${elapsed}ms")
+                        } else {
+                            Log.d(TAG, "2f-tap dropped: timeout elapsed=${elapsed}ms")
                         }
                         3 -> if (elapsed <= 320L) {
                             cancelPendingSingleTap()
                             emitSyntheticClick(2)
                         }
                     }
+                } else if (tpMaxPointers == 2 && tpTwoFingerMode != TP_TWO_PINCH && !tpMovedReason.startsWith("scroll")) {
+                    Log.d(
+                        TAG,
+                        "2f-up untriggered action=$action mode=$tpTwoFingerMode elapsed=${elapsed}ms moved=$tpMoved($tpMovedReason) phys=$tpPhysicalClickOccurred"
+                    )
                 } else if (tpMaxPointers >= 3 && !tpMultiSwipeTriggered) {
                     Log.d(
                         TAG,
@@ -869,6 +925,8 @@ class InputCaptureBridge : EventChannel.StreamHandler {
             postEvent(mapOf("kind" to "pointer_button", "button" to 1, "isDown" to false))
         }
         tpActive = false
+        tpPhysicalRemappedPrimaryToRight = false
+        tpMovedReason = ""
         tpTwoFingerMode = TP_TWO_UNDECIDED
         tpStartSpan = 0f
         tpPrevSpan = 0f
