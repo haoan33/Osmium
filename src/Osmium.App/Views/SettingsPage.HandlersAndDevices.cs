@@ -421,27 +421,119 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private void SignalingServerBox_LostFocus(object sender, RoutedEventArgs e) => ApplySignalingServerOverride();
+    private bool _serverSwitchDialogOpen;
+
+    private async Task<bool> ConfirmServerSwitchDialogAsync(string targetLabel)
+    {
+        if (_serverSwitchDialogOpen) return false;
+        _serverSwitchDialogOpen = true;
+        try
+        {
+            var dlg = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                RequestedTheme = ActualTheme,
+                Title = "切换服务器",
+                Content = new TextBlock
+                {
+                    Text = $"即将切换到「{targetLabel}」。\n切换服务器会自动退出当前账号并清空本地登录状态，之后打开软件时需要重新登录目标服务器账号。确定继续吗？",
+                    FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 400
+                },
+                PrimaryButtonText = "确认切换",
+                CloseButtonText = LocalizationService.GetString("Dialog_Cancel"),
+                DefaultButton = ContentDialogButton.Primary
+            };
+            return await dlg.ShowAsync() == ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _serverSwitchDialogOpen = false;
+        }
+    }
+
+    private async void ServerProfileCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        if (ServerProfileCombo.SelectedItem is not ComboBoxItem item) return;
+        bool wantPrivate = string.Equals(item.Tag?.ToString(), "private", StringComparison.OrdinalIgnoreCase);
+
+        var service = App.Engine.SettingsService;
+        var s = service.Settings;
+        string prevUrl = s.SignalingServerUrl;
+        string targetUrl = wantPrivate ? OsmiumSettings.PrivateSignalingServerUrl : OsmiumSettings.FixedSignalingServerUrl;
+        bool changed = s.UsePrivateServer != wantPrivate ||
+                       !string.IsNullOrWhiteSpace(s.SignalingServerOverride) ||
+                       !string.Equals(prevUrl, targetUrl, StringComparison.OrdinalIgnoreCase);
+        if (!changed) return;
+
+        string targetLabel = wantPrivate
+            ? "阿里云私有云 (121.40.61.194:49380)"
+            : "上游官方服务器 (api.osmiumremote.org)";
+        bool confirmed = await ConfirmServerSwitchDialogAsync(targetLabel);
+        if (!confirmed)
+        {
+            _loading = true;
+            SelectByTag(ServerProfileCombo, s.UsePrivateServer ? "private" : "upstream");
+            _loading = false;
+            return;
+        }
+
+        s.UsePrivateServer = wantPrivate;
+        s.SignalingServerOverride = string.Empty;
+        service.SaveSettings();
+
+        _loading = true;
+        SignalingServerBox.Text = string.Empty;
+        SignalingServerBox.PlaceholderText = targetUrl;
+        _loading = false;
+
+        App.Engine.AccountService.ClearLocalSessionForServerSwitch();
+        App.Engine.ConnectSignaling();
+    }
+
+    private void SignalingServerBox_LostFocus(object sender, RoutedEventArgs e) => _ = ApplySignalingServerOverrideAsync();
 
     private void SignalingServerBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
         if (e.Key != Windows.System.VirtualKey.Enter) return;
         e.Handled = true;
-        ApplySignalingServerOverride();
+        _ = ApplySignalingServerOverrideAsync();
     }
 
-    private void ApplySignalingServerOverride()
+    private async Task ApplySignalingServerOverrideAsync()
     {
         if (_loading) return;
         var service = App.Engine.SettingsService;
+        var s = service.Settings;
         string raw = SignalingServerBox.Text.Trim();
         string normalized = raw.Length == 0 ? string.Empty : SignalingClient.NormalizeServerUrl(raw);
-        if (normalized == OsmiumSettings.FixedSignalingServerUrl) normalized = string.Empty;
-        bool changed = !string.Equals(service.Settings.SignalingServerOverride, normalized, StringComparison.Ordinal);
+        string currentDefault = s.UsePrivateServer
+            ? OsmiumSettings.PrivateSignalingServerUrl
+            : OsmiumSettings.FixedSignalingServerUrl;
+        if (string.Equals(normalized, currentDefault, StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = string.Empty;
+        }
+
+        bool changed = !string.Equals(s.SignalingServerOverride, normalized, StringComparison.Ordinal);
         SignalingServerBox.Text = normalized;
         if (!changed) return;
-        service.Settings.SignalingServerOverride = normalized;
+
+        string targetLabel = string.IsNullOrEmpty(normalized) ? currentDefault : normalized;
+        bool confirmed = await ConfirmServerSwitchDialogAsync(targetLabel);
+        if (!confirmed)
+        {
+            _loading = true;
+            SignalingServerBox.Text = s.SignalingServerOverride;
+            _loading = false;
+            return;
+        }
+
+        s.SignalingServerOverride = normalized;
         service.SaveSettings();
+        App.Engine.AccountService.ClearLocalSessionForServerSwitch();
         App.Engine.ConnectSignaling();
     }
 

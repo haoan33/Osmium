@@ -17,5 +17,8 @@ public sealed class LocalProxyPolicy : IWebProxy
 
     public Uri? GetProxy(Uri destination) => HttpClient.DefaultProxy.GetProxy(destination);
 
-    public bool IsBypassed(Uri host) => Bypass || HttpClient.DefaultProxy.IsBypassed(host);
+    public bool IsBypassed(Uri host) =>
+        Bypass ||
+        IPAddress.TryParse(host.Host, out _) ||
+        HttpClient.DefaultProxy.IsBypassed(host);
 }

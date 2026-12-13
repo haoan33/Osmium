@@ -786,11 +786,18 @@ class _LoginPageState extends ConsumerState<LoginPage> {
 
   Future<void> _submit() async {
     if (!_canLogin || _submitting || _oauthBusy) return;
-    final email = _emailCtrl.text.trim();
+    final app = ref.read(appControllerProvider);
+    var email = _emailCtrl.text.trim();
     final password = _passwordCtrl.text;
     if (email.isEmpty || password.isEmpty) {
-      setState(() => _error = '请输入邮箱和密码');
+      setState(() => _error = '请输入账号和密码');
       return;
+    }
+    if (!_isRegister &&
+        !email.contains('@') &&
+        app.settings.isUsingPrivateServer) {
+      email =
+          '${email.toLowerCase()}@${OsmiumConstants.privateLoginEmailDomain}';
     }
     if (_isRegister && _registrationVerifyEmail && _codeCtrl.text.trim().isEmpty) {
       setState(() => _error = '请输入邮箱验证码');
@@ -804,7 +811,6 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     });
 
     try {
-      final app = ref.read(appControllerProvider);
       final accountSvc = ref.read(accountServiceProvider);
 
       if (_isRegister) {
@@ -891,6 +897,13 @@ class _LoginPageState extends ConsumerState<LoginPage> {
     final isDark = theme.brightness == Brightness.dark;
     final pad = MediaQuery.paddingOf(context);
     final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    final currentSettings = ref.watch(appControllerProvider).settings;
+    final isPrivateServer = currentSettings.isUsingPrivateServer;
+    final serverHint = currentSettings.signalingServerOverride.isNotEmpty
+        ? '当前服务器：${currentSettings.signalingServerOverride}'
+        : (isPrivateServer
+              ? '当前服务器：阿里云私有云 (121.40.61.194:49380)'
+              : '当前服务器：官方上游服务器 (api.osmiumremote.org)');
 
     final fieldColors = MiuixTextFieldColors(
       backgroundColor: isDark
@@ -958,6 +971,18 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Text(
+                                  serverHint,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontFamily: OsmiumTheme.fontFamily,
+                                    fontSize: 12,
+                                    color: colors.onSurfaceVariantSummary,
+                                  ),
+                                ),
+                              ),
                               _ModeToggle(
                                 isRegister: _isRegister,
                                 onChanged: (v) => setState(() {
@@ -969,7 +994,9 @@ class _LoginPageState extends ConsumerState<LoginPage> {
                               const SizedBox(height: 16),
                               MiuixTextField(
                                 controller: _emailCtrl,
-                                label: '邮箱',
+                                label: isPrivateServer && !_isRegister
+                                    ? '私有云账号 / 邮箱'
+                                    : '邮箱',
                                 singleLine: true,
                                 colors: fieldColors,
                                 cornerRadius: OsmiumFieldDefaults.cornerRadius,

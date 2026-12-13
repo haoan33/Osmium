@@ -159,6 +159,7 @@ class AppController extends ChangeNotifier {
     _settings = await settingsRepo.loadSettings();
     final normalizedOverride = SignalingClient.normalizeServerOverride(
       _settings.signalingServerOverride,
+      usePrivateServer: _settings.usePrivateServer,
     );
     if (normalizedOverride != _settings.signalingServerOverride) {
       _settings = _settings.copyWith(
@@ -601,14 +602,23 @@ class AppController extends ChangeNotifier {
   Future<void> updateSettings(OsmiumSettings next) async {
     final normalizedOverride = SignalingClient.normalizeServerOverride(
       next.signalingServerOverride,
+      usePrivateServer: next.usePrivateServer,
     );
     final effective = normalizedOverride == next.signalingServerOverride
         ? next
         : next.copyWith(signalingServerOverride: normalizedOverride);
     final serverChanged =
-        effective.signalingServerUrl != _settings.signalingServerUrl;
+        effective.signalingServerUrl.toLowerCase() !=
+        _settings.signalingServerUrl.toLowerCase();
     _settings = effective;
     if (serverChanged) {
+      await accountService.clearSession();
+      _account = null;
+      _accountDevices = const [];
+      _quickLaunchApps = const [];
+      _oauthBindings = null;
+      _oauthBindingsLoading = false;
+      _oauthBindingsFailed = false;
       accountService.setApiBaseUrl(
         SignalingClient.apiBaseUrlFromSignaling(effective.signalingServerUrl),
       );

@@ -908,6 +908,12 @@
                             <TranslateTransform x:Name="PanelNetworkTranslate" X="0" />
                         </StackPanel.RenderTransform>
 
+                        <controls:SettingsRowCard x:Name="RowServerProfile" Glyph="&#xE753;">
+                            <ComboBox x:Name="ServerProfileCombo"
+                                      Style="{StaticResource OsmiumRowComboBoxStyle}"
+                                      SelectionChanged="ServerProfileCombo_SelectionChanged" />
+                        </controls:SettingsRowCard>
+
                         <controls:SettingsRowCard x:Name="RowSignalingServer" Glyph="&#xE753;">
                             <TextBox x:Name="SignalingServerBox"
                                      Style="{StaticResource OsmiumRowTextBoxStyle}"

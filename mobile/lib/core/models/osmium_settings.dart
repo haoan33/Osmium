@@ -159,7 +159,8 @@ class OsmiumSettings {
     this.enableAudio = true,
     this.enableEncryption = true,
     this.relayOnly = false,
-    this.useCustomAliyunRelay = false,
+    this.usePrivateServer = true,
+    this.useCustomAliyunRelay = true,
     this.conservativeNatPunch = false,
     this.connectionRouteOrder = ConnectionRouteMode.defaultOrderCodes,
     this.enabledConnectionRoutes = ConnectionRouteMode.defaultOrderCodes,
@@ -294,6 +295,7 @@ class OsmiumSettings {
   final bool enableAudio;
   final bool enableEncryption;
   final bool relayOnly;
+  final bool usePrivateServer;
   final bool useCustomAliyunRelay;
   final bool conservativeNatPunch;
   final List<int> connectionRouteOrder;
@@ -333,8 +335,14 @@ class OsmiumSettings {
   final OsdLevel osdLevel;
 
   String get signalingServerUrl => signalingServerOverride.trim().isEmpty
-      ? OsmiumConstants.defaultSignalingUrl
+      ? (usePrivateServer
+            ? OsmiumConstants.privateSignalingUrl
+            : OsmiumConstants.defaultSignalingUrl)
       : signalingServerOverride.trim();
+
+  bool get isUsingPrivateServer =>
+      signalingServerUrl.toLowerCase() ==
+      OsmiumConstants.privateSignalingUrl.toLowerCase();
   final ThemePreference themePreference;
   final bool sharedClipboardEnabled;
   final bool fileTransferEnabled;
@@ -377,6 +385,7 @@ class OsmiumSettings {
     bool? enableAudio,
     bool? enableEncryption,
     bool? relayOnly,
+    bool? usePrivateServer,
     bool? useCustomAliyunRelay,
     bool? conservativeNatPunch,
     List<int>? connectionRouteOrder,
@@ -432,6 +441,7 @@ class OsmiumSettings {
       enableAudio: enableAudio ?? this.enableAudio,
       enableEncryption: enableEncryption ?? this.enableEncryption,
       relayOnly: relayOnly ?? this.relayOnly,
+      usePrivateServer: usePrivateServer ?? this.usePrivateServer,
       useCustomAliyunRelay: useCustomAliyunRelay ?? this.useCustomAliyunRelay,
       conservativeNatPunch: conservativeNatPunch ?? this.conservativeNatPunch,
       connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
@@ -486,6 +496,7 @@ class OsmiumSettings {
     'enableAudio': enableAudio,
     'enableEncryption': enableEncryption,
     'relayOnly': relayOnly,
+    'usePrivateServer': usePrivateServer,
     'useCustomAliyunRelay': useCustomAliyunRelay,
     'conservativeNatPunch': conservativeNatPunch,
     'connectionRouteOrder': ConnectionRouteMode.normalizeOrder(
@@ -574,7 +585,8 @@ class OsmiumSettings {
       enableAudio: json['enableAudio'] != false,
       enableEncryption: json['enableEncryption'] != false,
       relayOnly: json['relayOnly'] == true,
-      useCustomAliyunRelay: json['useCustomAliyunRelay'] == true,
+      usePrivateServer: json['usePrivateServer'] != false,
+      useCustomAliyunRelay: json['useCustomAliyunRelay'] != false,
       conservativeNatPunch: json['conservativeNatPunch'] == true,
       connectionRouteOrder: ConnectionRouteMode.normalizeOrder(
         ConnectionRouteMode.parseCodeList(

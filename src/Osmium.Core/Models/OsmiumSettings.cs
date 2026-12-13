@@ -250,6 +250,8 @@ public sealed class OsmiumSettings
     public int ParallelFileTransfers { get; set; } = 3;
 
     public const string FixedSignalingServerUrl = "wss://api.osmiumremote.org";
+    public const string PrivateSignalingServerUrl = "ws://121.40.61.194:49380";
+    public const string PrivateLoginEmailDomain = "osmium.local";
     public const int MinStreamFps = 10;
     public const int MaxStreamFps = 240;
     public const int FollowHostFps = -1;
@@ -266,6 +268,12 @@ public sealed class OsmiumSettings
         return Math.Clamp(fps > 0 ? fps : 60, MinStreamFps, MaxStreamFps);
     }
 
+    public bool UsePrivateServer
+    {
+        get;
+        set;
+    } = true;
+
     public string SignalingServerOverride
     {
         get;
@@ -273,9 +281,15 @@ public sealed class OsmiumSettings
     } = string.Empty;
 
     [JsonIgnore]
-    public string SignalingServerUrl => string.IsNullOrWhiteSpace(SignalingServerOverride)
-        ? FixedSignalingServerUrl
-        : SignalingServerOverride.Trim();
+    public string SignalingServerUrl => !string.IsNullOrWhiteSpace(SignalingServerOverride)
+        ? SignalingServerOverride.Trim()
+        : (UsePrivateServer ? PrivateSignalingServerUrl : FixedSignalingServerUrl);
+
+    [JsonIgnore]
+    public bool IsUsingPrivateServer => string.Equals(
+        Osmium.Core.Network.SignalingClient.NormalizeServerUrl(SignalingServerUrl),
+        PrivateSignalingServerUrl,
+        StringComparison.OrdinalIgnoreCase);
 
     public string? LastAnnouncedUpdateVersion
     {

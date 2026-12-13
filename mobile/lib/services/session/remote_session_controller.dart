@@ -701,7 +701,8 @@ class RemoteSessionController extends ChangeNotifier {
     }
 
     final epoch = ++_connectEpoch;
-    final useCustomAliyunRelay = _settings.useCustomAliyunRelay;
+    final useCustomAliyunRelay =
+        _settings.useCustomAliyunRelay || _settings.isUsingPrivateServer;
     final routePlan = req.routePlanOverride ?? _settings.effectiveConnectionPlan;
     final (allowedRouteMask, lanRank, v6Rank, v4Rank) = _computeRoutePreference(
       routePlan,

@@ -213,6 +213,13 @@ public sealed partial class AccountPage : Page
         if (!CanAttemptAuth || _wizardStep < 0) return;
         int mode = CurrentAuthMode;
         string email = AuthEmailBox.Text.Trim();
+        if (mode == 0 &&
+            !string.IsNullOrWhiteSpace(email) &&
+            !email.Contains('@') &&
+            App.Engine.SettingsService.Settings.IsUsingPrivateServer)
+        {
+            email = $"{email.ToLowerInvariant()}@{OsmiumSettings.PrivateLoginEmailDomain}";
+        }
 
         if (_wizardStep == 0)
         {

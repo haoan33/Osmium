@@ -402,13 +402,18 @@ class SignalingClient {
   }
 
   /// Normalizes a user-entered custom server override; returns empty string
-  /// when blank or identical to the official default signaling origin.
-  static String normalizeServerOverride(String? raw) {
+  /// when blank or identical to the active preset signaling origin.
+  static String normalizeServerOverride(
+    String? raw, {
+    bool usePrivateServer = true,
+  }) {
     final trimmed = raw?.trim() ?? '';
     if (trimmed.isEmpty) return '';
     final normalized = normalizeServerUrl(trimmed);
-    if (normalized.toLowerCase() ==
-        OsmiumConstants.defaultSignalingUrl.toLowerCase()) {
+    final activeDefault = usePrivateServer
+        ? OsmiumConstants.privateSignalingUrl
+        : OsmiumConstants.defaultSignalingUrl;
+    if (normalized.toLowerCase() == activeDefault.toLowerCase()) {
       return '';
     }
     return normalized;

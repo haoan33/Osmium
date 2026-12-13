@@ -18,9 +18,19 @@ on:
         type: boolean
         required: false
         default: true
+      auto_release:
+        description: "Automatically publish or update GitHub Release after build"
+        type: boolean
+        required: false
+        default: true
+      release_tag:
+        description: "Optional Release tag override (default: v<mobile version>)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: osmium-mobile-build-${{ github.ref }}
@@ -312,6 +322,53 @@ jobs:
           name: ${{ steps.stage.outputs.artifact_name }}
           path: mobile-artifacts/*
           if-no-files-found: error
+
+  publish-release:
+    name: Auto Publish Release
+    needs: [prepare, build-android]
+    if: ${{ inputs.auto_release != false && inputs.test_signing != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-android.outputs.artifact_name }}
+          path: stage
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: ${{ inputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TAG="${RAW_TAG:-v${VERSION}}"
+          [[ "$TAG" == v* ]] || TAG="v${TAG}"
+
+          mkdir -p release-files
+          find stage -type f -name "*.apk" -exec cp {} release-files/ \;
+          find stage -type f -name "*.aab" -exec cp {} release-files/ \;
+          ls -lh release-files/
+
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-files/* -R "${GITHUB_REPOSITORY}" --clobber
+          else
+            cat <<EOF > release-notes.md
+          ### Osmium ${TAG}
+
+          - Commit: \`${SHORT_SHA}\`
+          - Android Build: ${RUN_URL}
+          EOF
+            gh release create "${TAG}" release-files/* \
+              -R "${GITHUB_REPOSITORY}" \
+              --target "${SHA}" \
+              --title "Osmium ${TAG}" \
+              --notes-file release-notes.md || \
+            gh release upload "${TAG}" release-files/* -R "${GITHUB_REPOSITORY}" --clobber
+          fi
 
   summary:
     name: Pipeline Summary

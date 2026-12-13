@@ -722,6 +722,11 @@ public sealed partial class AccountService : IDisposable
         ClearSessionState(clearEmail: false);
     }
 
+    public void ClearLocalSessionForServerSwitch()
+    {
+        ClearSessionState(clearEmail: true);
+    }
+
     public async Task<AccountApiResult<AccountStatusData>> GetAccountStatusAsync()
     {
         var result = await SendAuthenticatedJsonAsync<AccountStatusData>(HttpMethod.Get, "/api/account/status");

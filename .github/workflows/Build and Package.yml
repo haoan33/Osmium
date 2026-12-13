@@ -7,14 +7,24 @@ on:
         description: Target Windows architecture
         type: choice
         required: false
-        default: all
+        default: x64
         options:
-          - all
           - x64
+          - all
           - arm64
+      auto_release:
+        description: Automatically publish or update GitHub Release after build
+        type: boolean
+        required: false
+        default: true
+      release_tag:
+        description: Optional Release tag override (default v<mobile version>)
+        type: string
+        required: false
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: osmium-build-${{ github.ref }}
@@ -34,6 +44,7 @@ jobs:
       sha: ${{ steps.meta.outputs.sha }}
       short_sha: ${{ steps.meta.outputs.short_sha }}
       version: ${{ steps.meta.outputs.version }}
+      release_version: ${{ steps.meta.outputs.release_version }}
       matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - name: Checkout repository
@@ -45,7 +56,7 @@ jobs:
         id: meta
         shell: bash
         env:
-          INPUT_ARCH: ${{ inputs.arch || 'all' }}
+          INPUT_ARCH: ${{ inputs.arch || 'x64' }}
         run: |
           sha="${GITHUB_SHA}"
           short_sha="${sha:0:7}"
@@ -74,9 +85,20 @@ jobs:
               ;;
           esac
 
+          release_version=""
+          if [ -f "mobile/pubspec.yaml" ]; then
+            full_mver=$(tr -d '\r' < mobile/pubspec.yaml | grep -E '^version:[[:space:]]*' | head -n 1 | sed -E 's/^version:[[:space:]]*//' | awk '{print $1}' || true)
+            release_version="${full_mver%%+*}"
+            release_version="${release_version#v}"
+          fi
+          if [ -z "$release_version" ]; then
+            release_version="${version}"
+          fi
+
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "release_version=${release_version}" >> "$GITHUB_OUTPUT"
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
           echo "::notice::Osmium commit: ${sha} (${short_sha}), version: v${version}, target: ${INPUT_ARCH}"
 
@@ -396,6 +418,51 @@ jobs:
           name: ${{ steps.pack.outputs.artifact_name }}
           path: Osmium-Portable-*.zip
           if-no-files-found: error
+
+  publish-release:
+    name: Auto Publish Release
+    needs: [prepare, package-installer, package-portable]
+    if: ${{ inputs.auto_release != false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: stage
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: ${{ inputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TAG="${RAW_TAG:-v${RELEASE_VERSION}}"
+          [[ "$TAG" == v* ]] || TAG="v${TAG}"
+
+          mkdir -p release-files
+          find stage -type f \( -name "*.exe" -o -name "*.zip" \) -exec cp {} release-files/ \;
+          ls -lh release-files/
+
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-files/* -R "${GITHUB_REPOSITORY}" --clobber
+          else
+            cat <<EOF > release-notes.md
+          ### Osmium ${TAG}
+
+          - Commit: \`${SHORT_SHA}\`
+          - Windows Build: ${RUN_URL}
+          EOF
+            gh release create "${TAG}" release-files/* \
+              -R "${GITHUB_REPOSITORY}" \
+              --target "${SHA}" \
+              --title "Osmium ${TAG}" \
+              --notes-file release-notes.md || \
+            gh release upload "${TAG}" release-files/* -R "${GITHUB_REPOSITORY}" --clobber
+          fi
 
   summary:
     name: Pipeline Summary

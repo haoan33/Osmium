@@ -136,6 +136,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
   AccessibilityKeyboardStatus _a11yStatus = const AccessibilityKeyboardStatus();
   bool _a11yGuideVisible = false;
   bool _pendingEnableA11y = false;
+  bool _serverSwitchVisible = false;
+  bool _pendingUsePrivateServer = true;
+  String? _pendingServerOverride;
 
   @override
   void initState() {
@@ -290,7 +293,8 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
         _recEmailVisible ||
         _oauthBindDialogVisible ||
         _oauthUnbindVisible ||
-        _a11yGuideVisible;
+        _a11yGuideVisible ||
+        _serverSwitchVisible;
   }
 
   Future<void> _openLogin() async {
@@ -1461,28 +1465,78 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
     _syncDock();
   }
 
-  Future<void> _resetServerUrl() async {
+  void _requestServerSwitch({
+    required bool usePrivateServer,
+    String? serverOverride,
+  }) {
+    OsmiumHaptics.selection();
+    setState(() {
+      _pendingUsePrivateServer = usePrivateServer;
+      _pendingServerOverride = serverOverride;
+      _serverSwitchVisible = true;
+    });
+    _syncDock();
+  }
+
+  void _closeServerSwitch() {
+    if (!_serverSwitchVisible) return;
+    setState(() {
+      _serverSwitchVisible = false;
+      _pendingServerOverride = null;
+    });
+    _syncDock();
+  }
+
+  Future<void> _confirmServerSwitch() async {
+    final targetPrivate = _pendingUsePrivateServer;
+    final targetOverride = _pendingServerOverride ?? '';
+    _closeServerSwitch();
     OsmiumHaptics.confirm();
-    _dismissServerUrl();
+    _stopOAuthBindPolling(cancelRemote: false);
+    _accountSuccessTimer?.cancel();
+    setState(() {
+      _accountMenuExpanded = false;
+      _accountError = null;
+      _accountSuccess = null;
+      _loginKeys = const [];
+      _loginKeysError = null;
+    });
     final app = ref.read(appControllerProvider);
     await app.updateSettings(
-      app.settings.copyWith(signalingServerOverride: ''),
+      app.settings.copyWith(
+        usePrivateServer: targetPrivate,
+        signalingServerOverride: targetOverride,
+      ),
+    );
+  }
+
+  Future<void> _resetServerUrl() async {
+    final app = ref.read(appControllerProvider);
+    final current = app.settings;
+    _dismissServerUrl();
+    if (current.signalingServerOverride.trim().isEmpty) return;
+    _requestServerSwitch(
+      usePrivateServer: current.usePrivateServer,
+      serverOverride: '',
     );
   }
 
   Future<void> _saveServerUrl() async {
     final raw = _serverUrlCtrl.text.trim();
     if (!SignalingClient.isValidServerOverride(raw)) {
-      setState(() => _serverUrlError = '请输入有效的服务器地址或留空使用默认官方服');
+      setState(() => _serverUrlError = '请输入有效的服务器地址或留空使用默认服务器');
       return;
     }
-    OsmiumHaptics.confirm();
-    _dismissServerUrl();
     final app = ref.read(appControllerProvider);
-    await app.updateSettings(
-      app.settings.copyWith(
-        signalingServerOverride: SignalingClient.normalizeServerOverride(raw),
-      ),
+    final normalized = SignalingClient.normalizeServerOverride(
+      raw,
+      usePrivateServer: app.settings.usePrivateServer,
+    );
+    _dismissServerUrl();
+    if (normalized == app.settings.signalingServerOverride) return;
+    _requestServerSwitch(
+      usePrivateServer: app.settings.usePrivateServer,
+      serverOverride: normalized,
     );
   }
 
@@ -1992,6 +2046,21 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 ),
                                 const OsmiumCardDivider(),
                                 MiuixSwitchPreference(
+                                  title: '使用私有云服务器',
+                                  summary: s.usePrivateServer
+                                      ? '当前：阿里云私有云 (121.40.61.194:49380) · 切换将退出登录'
+                                      : '当前：官方上游服务器 (api.osmiumremote.org) · 切换将退出登录',
+                                  startAction: const OsmiumPrefIcon(
+                                    Icons.cloud_done_rounded,
+                                  ),
+                                  value: s.usePrivateServer,
+                                  onChanged: (v) => _requestServerSwitch(
+                                    usePrivateServer: v,
+                                    serverOverride: '',
+                                  ),
+                                ),
+                                const OsmiumCardDivider(),
+                                MiuixSwitchPreference(
                                   title: '使用自建阿里云中转',
                                   summary: s.useCustomAliyunRelay
                                       ? '当前：杭州阿里云 (121.40.61.194)，连接时电脑端自动同步'
@@ -2043,7 +2112,9 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
                                 MiuixArrowPreference(
                                   title: '服务器地址',
                                   summary: s.signalingServerOverride.isEmpty
-                                      ? '默认官方服'
+                                      ? (s.usePrivateServer
+                                            ? '默认私有云 (121.40.61.194:49380)'
+                                            : '默认官方服 (api.osmiumremote.org)')
                                       : s.signalingServerOverride,
                                   startAction: const OsmiumPrefIcon(
                                     Icons.dns_rounded,
@@ -2183,6 +2254,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
             ),
             _buildSelfNameDialog(context),
             _buildServerUrlDialog(context, s.signalingServerOverride),
+            _buildServerSwitchDialog(context),
             _buildNicknameDialog(context),
             _buildChangeEmailDialog(context, app.account),
             _buildRecoveryEmailDialog(context, app.account),
@@ -2320,7 +2392,7 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             MiuixText(
-              '留空使用默认官方服 (${OsmiumConstants.defaultSignalingUrl})，支持 wss://、ws://、https://、http:// 或域名。',
+              '留空使用当前默认服务器（私有云：${OsmiumConstants.privateSignalingUrl}，官方服：${OsmiumConstants.defaultSignalingUrl}），支持 wss://、ws://、https://、http:// 或域名。',
               style: theme.textStyles.body2,
               color: colors.onSurfaceVariantSummary,
             ),
@@ -2758,6 +2830,59 @@ class _MeTabState extends ConsumerState<MeTab> with WidgetsBindingObserver {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildServerSwitchDialog(BuildContext context) {
+    final theme = MiuixTheme.of(context);
+    final colors = theme.colors;
+    final isDark = theme.brightness == Brightness.dark;
+    final custom = _pendingServerOverride?.trim() ?? '';
+    final targetLabel = custom.isNotEmpty
+        ? custom
+        : (_pendingUsePrivateServer
+              ? '阿里云私有云 (121.40.61.194:49380)'
+              : '官方上游服务器 (api.osmiumremote.org)');
+
+    return MiuixOverlayDialog(
+      show: _serverSwitchVisible,
+      title: '切换服务器',
+      onDismissRequest: _closeServerSwitch,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MiuixText(
+            '即将切换到「$targetLabel」。\n切换服务器会自动退出当前账号并清空本地登录状态，之后打开软件时需要重新登录目标服务器的账号。确定切换吗？',
+            style: theme.textStyles.body2,
+            color: colors.onSurfaceVariantSummary,
+          ),
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(
+                child: MiuixTextButton(
+                  '取消',
+                  onPressed: _closeServerSwitch,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: MiuixTextButton(
+                  '确认切换',
+                  onPressed: _confirmServerSwitch,
+                  colors: MiuixButtonColors(
+                    color: OsmiumColors.dangerBg(isDark),
+                    disabledColor: colors.disabledSecondaryVariant,
+                    contentColor: OsmiumColors.dangerFg(isDark),
+                    disabledContentColor: colors.disabledOnSecondaryVariant,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }

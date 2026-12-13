@@ -473,7 +473,11 @@ public sealed partial class SettingsPage : Page
         RefreshHostDriverRowStatus();
         RefreshHostRemotePowerRowStatus();
 
+        SelectByTag(ServerProfileCombo, s.UsePrivateServer ? "private" : "upstream");
         SignalingServerBox.Text = s.SignalingServerOverride;
+        SignalingServerBox.PlaceholderText = s.UsePrivateServer
+            ? OsmiumSettings.PrivateSignalingServerUrl
+            : OsmiumSettings.FixedSignalingServerUrl;
         StunPortBox.Value = s.StunPortOverride;
         PacketSizeBox.Value = Math.Clamp(s.PacketSize, 512, 1460);
         BypassProxySwitch.IsOn = s.BypassLocalProxy;
@@ -768,9 +772,17 @@ public sealed partial class SettingsPage : Page
         LocalizationService.SetComboItems(CaptureSysKeysCombo,
             ("Set_SysKeysOff", "0"), ("Set_SysKeysFull", "1"), ("Set_SysKeysAlways", "2"));
 
+        RowServerProfile.Title = "服务器来源";
+        RowServerProfile.Description = "默认使用阿里云私有云；切换服务器将自动退出并清空登录状态，之后需重新登录";
+        ServerProfileCombo.Items.Clear();
+        ServerProfileCombo.Items.Add(new ComboBoxItem { Content = "私有云 (121.40.61.194:49380)", Tag = "private" });
+        ServerProfileCombo.Items.Add(new ComboBoxItem { Content = "上游官方服务器 (api.osmiumremote.org)", Tag = "upstream" });
+
         RowSignalingServer.Title = LocalizationService.GetString("Set_SignalingServer");
         RowSignalingServer.Description = LocalizationService.GetString("Set_SignalingServerDesc");
-        SignalingServerBox.PlaceholderText = OsmiumSettings.FixedSignalingServerUrl;
+        SignalingServerBox.PlaceholderText = App.Engine.SettingsService.Settings.UsePrivateServer
+            ? OsmiumSettings.PrivateSignalingServerUrl
+            : OsmiumSettings.FixedSignalingServerUrl;
         RowBypassProxy.Title = LocalizationService.GetString("Set_BypassProxy");
         RowConnectionMode.Title = LocalizationService.GetString("Set_ConnectionMode");
         RowConnectionMode.Description = LocalizationService.GetString("Set_ConnectionModeDesc");

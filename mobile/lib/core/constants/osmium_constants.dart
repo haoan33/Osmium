@@ -5,6 +5,9 @@ class OsmiumConstants {
 
   static const String defaultSignalingUrl = 'wss://api.osmiumremote.org';
   static const String defaultApiBaseUrl = 'https://api.osmiumremote.org';
+  static const String privateSignalingUrl = 'ws://121.40.61.194:49380';
+  static const String privateApiBaseUrl = 'http://121.40.61.194:49380';
+  static const String privateLoginEmailDomain = 'osmium.local';
   static const String customAliyunRelayHost = '121.40.61.194';
   static const int customAliyunRelayPort = 49383;
   static const String customAliyunRelayEndpoint =
