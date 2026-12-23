@@ -65,6 +65,20 @@ namespace osmium::mobile
                    name.rfind("wwan", 0) == 0 || name.rfind("clat", 0) == 0;
         }
 
+        bool IsIgnoredLocalLanIfaceName(const char* rawName)
+        {
+            if (!rawName || !*rawName) return false;
+            std::string name(rawName);
+            for (char& ch : name)
+            {
+                if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            return name.rfind("p2p", 0) == 0 || name.rfind("vgate", 0) == 0 ||
+                   name.rfind("dummy", 0) == 0 || name.rfind("r_rmnet", 0) == 0 ||
+                   name.rfind("ip_vti", 0) == 0 || name.rfind("ip6_vti", 0) == 0 ||
+                   name.rfind("sit", 0) == 0 || name.rfind("gre", 0) == 0;
+        }
+
         bool BindSocketToAndroidNetwork(int sock, uint64_t netHandle)
         {
             if (sock < 0 || netHandle == 0) return false;
@@ -476,7 +490,14 @@ namespace osmium::mobile
 
                 const std::string activeIfName = ifa->ifa_name ? ifa->ifa_name : "";
                 const auto* activeNetInfo = FindAndroidInterfaceNetwork(androidNetworks, activeIfName);
-                if (isWifiOrWiredIface(ifa->ifa_name) || (activeNetInfo && activeNetInfo->isWifiOrWired))
+                const bool isIgnoredLanIface = IsIgnoredLocalLanIfaceName(ifa->ifa_name);
+                const bool ifaceIsWifiOrWired =
+                    !isIgnoredLanIface &&
+                    (isWifiOrWiredIface(ifa->ifa_name) || (activeNetInfo && activeNetInfo->isWifiOrWired));
+                const bool ifaceIsCellular =
+                    !ifaceIsWifiOrWired &&
+                    (IsCellularIfaceName(ifa->ifa_name) || (activeNetInfo && activeNetInfo->isCellular));
+                if (ifaceIsWifiOrWired)
                 {
                     m_HasWifiOrWiredNet = true;
                     if (wifiNetHandle == 0 && activeNetInfo && activeNetInfo->netHandle != 0)
@@ -510,11 +531,15 @@ namespace osmium::mobile
                     }
                     else
                     {
+                        // Skip Wi-Fi Direct (p2p*), ColorOS virtual gateway (vgate*), dummy, and cellular/ovnet* IPv4s
+                        // so they neither pollute lan4 candidates nor hijack m_LocalLanIps.front() for UPnP.
+                        if (isIgnoredLanIface || ifaceIsCellular) continue;
                         if (appendUnique(primaryLan4, ep)) m_LocalLanIps.push_back(ipHost);
                     }
                 }
                 else if (ifa->ifa_addr->sa_family == AF_INET6 && m_Sock6 >= 0)
                 {
+                    if (isIgnoredLanIface) continue;
                     auto* sa6 = reinterpret_cast<sockaddr_in6*>(ifa->ifa_addr);
                     const bool isVirtualMesh = natpunch::IsVirtualMeshInterfaceName(ifa->ifa_name);
                     const char* candType = nullptr;
@@ -570,6 +595,7 @@ namespace osmium::mobile
         {
             for (const auto& info : androidNetworks)
             {
+                if (IsIgnoredLocalLanIfaceName(info.ifName.c_str())) continue;
                 if (info.isWifiOrWired && info.netHandle != 0)
                 {
                     wifiNetHandle = info.netHandle;

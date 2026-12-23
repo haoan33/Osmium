@@ -59,26 +59,48 @@ class MainActivity : FlutterActivity() {
         val bridge = surfaceBridge ?: return
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val activeNet = cm.activeNetwork
+            class NetEntry(
+                val ifName: String,
+                val handle: Long,
+                val isWifiOrWired: Boolean,
+                val isCellular: Boolean,
+                val priority: Int
+            )
+            val entries = ArrayList<NetEntry>()
             @Suppress("DEPRECATION")
             val networks = cm.allNetworks
-            val ifNames = ArrayList<String>(networks.size)
-            val handles = ArrayList<Long>(networks.size)
-            val wifis = ArrayList<Boolean>(networks.size)
-            val cells = ArrayList<Boolean>(networks.size)
             for (net in networks) {
                 val caps = cm.getNetworkCapabilities(net) ?: continue
                 val lp = cm.getLinkProperties(net) ?: continue
                 val ifName = lp.interfaceName?.trim().orEmpty()
                 if (ifName.isEmpty()) continue
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val hasDefaultRoute = lp.routes.any { it.isDefaultRoute }
+                if (!hasInternet || !hasDefaultRoute) continue
                 val isWifiOrWired =
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                         caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
                 val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
                 if (!isWifiOrWired && !isCellular) continue
-                ifNames.add(ifName)
-                handles.add(net.networkHandle)
-                wifis.add(isWifiOrWired)
-                cells.add(isCellular)
+                val isActive = net == activeNet
+                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val priority =
+                    (if (isWifiOrWired) 4 else 0) +
+                        (if (isActive) 2 else 0) +
+                        (if (isValidated) 1 else 0)
+                entries.add(NetEntry(ifName, net.networkHandle, isWifiOrWired, isCellular, priority))
+            }
+            entries.sortByDescending { it.priority }
+            val ifNames = ArrayList<String>(entries.size)
+            val handles = ArrayList<Long>(entries.size)
+            val wifis = ArrayList<Boolean>(entries.size)
+            val cells = ArrayList<Boolean>(entries.size)
+            for (e in entries) {
+                ifNames.add(e.ifName)
+                handles.add(e.handle)
+                wifis.add(e.isWifiOrWired)
+                cells.add(e.isCellular)
             }
             bridge.updateAndroidNetworks(
                 ifNames.toTypedArray(),
