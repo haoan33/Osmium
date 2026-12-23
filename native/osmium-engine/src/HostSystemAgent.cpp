@@ -734,6 +734,47 @@ namespace osmium
         return true;
     }
 
+    bool HostSystemAgent::RunOnInputDesktop(const std::function<void()>& fn)
+    {
+        if (!fn) return false;
+        if (!IsInputDesktopSecure() && !IsSessionLocked())
+        {
+            fn();
+            return true;
+        }
+
+        bool attached = false;
+        DWORD attachErr = 0;
+        std::thread worker([&]()
+        {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            HDESK hDesk = nullptr;
+            if (SyncThreadDesktopToInput(&hDesk))
+            {
+                attached = true;
+            }
+            else
+            {
+                attachErr = GetLastError();
+            }
+            fn();
+            if (hDesk) CloseDesktop(hDesk);
+        });
+        worker.join();
+        if (!attached)
+        {
+            static std::atomic<uint64_t> s_LastAttachWarnMs{0};
+            const uint64_t nowMs = NowMillis();
+            const uint64_t prev = s_LastAttachWarnMs.load(std::memory_order_relaxed);
+            if (prev == 0 || nowMs - prev >= 5000)
+            {
+                s_LastAttachWarnMs.store(nowMs, std::memory_order_relaxed);
+                OSM_LOG_WARN("RunOnInputDesktop failed to attach to secure input desktop (err=%lu)", attachErr);
+            }
+        }
+        return attached;
+    }
+
     bool HostSystemAgent::IsSessionLocked()
     {
         DWORD sessionId = 0;

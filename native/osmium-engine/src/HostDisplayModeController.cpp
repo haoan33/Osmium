@@ -1,5 +1,6 @@
 #include "HostDisplayModeController.h"
 #include "DriverSetupHelper.h"
+#include "HostSystemAgent.h"
 #include "VirtualDisplayManager.h"
 
 #include <dxgi1_6.h>
@@ -557,12 +558,17 @@ namespace osmium
 
         // Dynamic mode switch (flags = 0, NOT CDS_UPDATEREGISTRY) so Windows registry
         // display preferences are never corrupted on unexpected process termination.
-        LONG rc = ChangeDisplaySettingsExW(gdiDeviceName.c_str(), &req, nullptr, 0, nullptr);
-        if (rc != DISP_CHANGE_SUCCESSFUL && (req.dmFields & DM_DISPLAYFREQUENCY) != 0)
+        // Run on the active input desktop so mode switches also work on Winlogon/lock screen.
+        LONG rc = DISP_CHANGE_FAILED;
+        HostSystemAgent::RunOnInputDesktop([&]()
         {
-            req.dmFields &= ~DM_DISPLAYFREQUENCY;
             rc = ChangeDisplaySettingsExW(gdiDeviceName.c_str(), &req, nullptr, 0, nullptr);
-        }
+            if (rc != DISP_CHANGE_SUCCESSFUL && (req.dmFields & DM_DISPLAYFREQUENCY) != 0)
+            {
+                req.dmFields &= ~DM_DISPLAYFREQUENCY;
+                rc = ChangeDisplaySettingsExW(gdiDeviceName.c_str(), &req, nullptr, 0, nullptr);
+            }
+        });
         if (rc != DISP_CHANGE_SUCCESSFUL)
         {
             OSM_LOG_WARN("ChangeDisplaySettingsExW(%ls, %lux%lu@%luHz) failed (rc=%ld)",
@@ -844,18 +850,23 @@ namespace osmium
 
         // Apply exclusive single-display topology (virtual display only, physical monitors deactivated).
         // Intentionally omit SDC_SAVE_TO_DATABASE so Windows' saved physical multi-monitor layout stays intact.
-        LONG rc = SetDisplayConfig(
-            1, &soloPath,
-            static_cast<UINT32>(soloModes.size()), soloModes.empty() ? nullptr : soloModes.data(),
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_NO_OPTIMIZATION);
-        if (rc != ERROR_SUCCESS)
+        // Execute on the active input desktop (Winlogon when locked) to avoid ERROR_ACCESS_DENIED (rc=5).
+        LONG rc = ERROR_ACCESS_DENIED;
+        HostSystemAgent::RunOnInputDesktop([&]()
         {
-            soloPath.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            soloPath.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
             rc = SetDisplayConfig(
-                1, &soloPath, 0, nullptr,
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-        }
+                1, &soloPath,
+                static_cast<UINT32>(soloModes.size()), soloModes.empty() ? nullptr : soloModes.data(),
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_NO_OPTIMIZATION);
+            if (rc != ERROR_SUCCESS)
+            {
+                soloPath.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                soloPath.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                rc = SetDisplayConfig(
+                    1, &soloPath, 0, nullptr,
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+            }
+        });
 
         if (rc != ERROR_SUCCESS)
         {
@@ -893,46 +904,49 @@ namespace osmium
         if (!m_TopologyModified) return false;
 
         bool restored = false;
-        if (!m_SavedPaths.empty())
+        HostSystemAgent::RunOnInputDesktop([&]()
         {
-            LONG rc = SetDisplayConfig(
-                static_cast<UINT32>(m_SavedPaths.size()), m_SavedPaths.data(),
-                static_cast<UINT32>(m_SavedModes.size()), m_SavedModes.empty() ? nullptr : m_SavedModes.data(),
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-            if (rc != ERROR_SUCCESS)
+            if (!m_SavedPaths.empty())
             {
-                auto cleanPaths = m_SavedPaths;
-                for (auto& p : cleanPaths)
-                {
-                    p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                    p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                    p.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-                }
-                rc = SetDisplayConfig(
-                    static_cast<UINT32>(cleanPaths.size()), cleanPaths.data(),
-                    0, nullptr,
+                LONG rc = SetDisplayConfig(
+                    static_cast<UINT32>(m_SavedPaths.size()), m_SavedPaths.data(),
+                    static_cast<UINT32>(m_SavedModes.size()), m_SavedModes.empty() ? nullptr : m_SavedModes.data(),
                     SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-            }
-            if (rc == ERROR_SUCCESS)
-            {
-                restored = true;
+                if (rc != ERROR_SUCCESS)
+                {
+                    auto cleanPaths = m_SavedPaths;
+                    for (auto& p : cleanPaths)
+                    {
+                        p.sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        p.targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                        p.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+                    }
+                    rc = SetDisplayConfig(
+                        static_cast<UINT32>(cleanPaths.size()), cleanPaths.data(),
+                        0, nullptr,
+                        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                }
+                if (rc == ERROR_SUCCESS)
+                {
+                    restored = true;
+                }
+                else
+                {
+                    OSM_LOG_WARN("Restoring saved CCD paths failed (rc=%ld); falling back to database topology", rc);
+                    if (SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS)
+                    {
+                        restored = true;
+                    }
+                }
             }
             else
             {
-                OSM_LOG_WARN("Restoring saved CCD paths failed (rc=%ld); falling back to database topology", rc);
                 if (SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS)
                 {
                     restored = true;
                 }
             }
-        }
-        else
-        {
-            if (SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT) == ERROR_SUCCESS)
-            {
-                restored = true;
-            }
-        }
+        });
 
         m_TopologyModified = false;
         if (restored)
@@ -1055,14 +1069,17 @@ namespace osmium
         if (snapshot.hasTopology && !snapshot.paths.empty())
         {
             OSM_LOG_INFO("Restoring saved host display topology (%zu paths) on shutdown", snapshot.paths.size());
-            LONG rc = SetDisplayConfig(
-                static_cast<UINT32>(snapshot.paths.size()), snapshot.paths.data(),
-                static_cast<UINT32>(snapshot.modes.size()), snapshot.modes.empty() ? nullptr : snapshot.modes.data(),
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
-            if (rc != ERROR_SUCCESS)
+            HostSystemAgent::RunOnInputDesktop([&]()
             {
-                SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
-            }
+                LONG rc = SetDisplayConfig(
+                    static_cast<UINT32>(snapshot.paths.size()), snapshot.paths.data(),
+                    static_cast<UINT32>(snapshot.modes.size()), snapshot.modes.empty() ? nullptr : snapshot.modes.data(),
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES);
+                if (rc != ERROR_SUCCESS)
+                {
+                    SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
+                }
+            });
             Sleep(220);
         }
 

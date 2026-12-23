@@ -2,6 +2,7 @@
 
 #include "OsmiumCommon.h"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -74,6 +75,10 @@ namespace osmium
         ~HostSystemAgent();
 
         static bool SyncThreadDesktopToInput(HDESK* inOutLastDesk = nullptr, ACCESS_MASK additionalAccess = 0);
+        // Runs fn on the active input desktop (Winlogon when locked, Default otherwise)
+        // using a clean short-lived worker thread when on a secure desktop so the
+        // caller's thread desktop is never disturbed. Returns true if attached cleanly.
+        static bool RunOnInputDesktop(const std::function<void()>& fn);
         static bool IsSessionLocked();
         static bool IsInputDesktopSecure();
         static bool IsSmartFullscreenOrCursorLocked(RECT targetDisplayRect);

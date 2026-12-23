@@ -1641,34 +1641,10 @@ namespace
                     ctx->deferredDisplayModeApply = false;
                 }
 
-                const bool deferForSecureDesktop =
-                    hostRestrictedForDisplay &&
-                    !ctx->displayModeCtrl.IsUsingVirtualDisplay() &&
-                    dispReq.mode != proto::DisplayResolutionMode::FollowHost;
-
                 const bool shouldInvokeDisplayCtrl =
-                    !deferForSecureDesktop &&
-                    (dispReq.mode != proto::DisplayResolutionMode::FollowHost ||
-                     dispReq.scalePercent > 0 ||
-                     ctx->displayModeCtrl.IsActive());
-
-                if (deferForSecureDesktop)
-                {
-                    bool shouldLog = false;
-                    {
-                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
-                        if (!ctx->deferredDisplayModeApply)
-                        {
-                            ctx->deferredDisplayModeApply = true;
-                            shouldLog = true;
-                        }
-                    }
-                    if (shouldLog)
-                    {
-                        OSM_LOG_INFO("Deferring display resolution mode (%d, %dx%d) while host desktop is locked/secure; keeping primary display",
-                                     static_cast<int>(dispReq.mode), dispReq.width, dispReq.height);
-                    }
-                }
+                    dispReq.mode != proto::DisplayResolutionMode::FollowHost ||
+                    dispReq.scalePercent > 0 ||
+                    ctx->displayModeCtrl.IsActive();
 
                 if (shouldInvokeDisplayCtrl)
                 {
@@ -1716,6 +1692,7 @@ namespace
                         }
                         {
                             std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            ctx->deferredDisplayModeApply = false;
                             ctx->lastVddWarnW = 0;
                             ctx->lastVddWarnH = 0;
                         }
@@ -1725,6 +1702,12 @@ namespace
                         if (matchRes.topologyOrModeChanged)
                         {
                             needCaptureInit = true;
+                        }
+                        if (hostRestrictedForDisplay && dispReq.mode != proto::DisplayResolutionMode::FollowHost &&
+                            matchRes.status == HostDisplayMatchStatus::Failed)
+                        {
+                            std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                            ctx->deferredDisplayModeApply = true;
                         }
                         if (matchRes.status == HostDisplayMatchStatus::VddUnavailable)
                         {

@@ -1,6 +1,7 @@
 #include "VirtualDisplayManager.h"
 #include "DriverSetupHelper.h"
 #include "HostCapture.h"
+#include "HostSystemAgent.h"
 #include "../../osmium-vdd/OsmiumVddShared.h"
 
 #include <setupapi.h>
@@ -167,19 +168,19 @@ namespace osmium
             activeModes.push_back(newSrcMode);
             activePaths.push_back(newPath);
 
-            LONG rc = SetDisplayConfig(
-                static_cast<UINT32>(activePaths.size()),
-                activePaths.data(),
-                static_cast<UINT32>(activeModes.size()),
-                activeModes.data(),
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
-            if (rc == ERROR_SUCCESS)
+            LONG rc = ERROR_ACCESS_DENIED;
+            HostSystemAgent::RunOnInputDesktop([&]()
             {
-                return true;
-            }
-
-            OSM_LOG_WARN("SetDisplayConfig explicit extend returned %ld; trying SDC_TOPOLOGY_EXTEND fallback", rc);
-            rc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+                rc = SetDisplayConfig(
+                    static_cast<UINT32>(activePaths.size()),
+                    activePaths.data(),
+                    static_cast<UINT32>(activeModes.size()),
+                    activeModes.data(),
+                    SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_SAVE_TO_DATABASE);
+                if (rc == ERROR_SUCCESS) return;
+                OSM_LOG_WARN("SetDisplayConfig explicit extend returned %ld; trying SDC_TOPOLOGY_EXTEND fallback", rc);
+                rc = SetDisplayConfig(0, nullptr, 0, nullptr, SDC_TOPOLOGY_EXTEND | SDC_APPLY);
+            });
             return rc == ERROR_SUCCESS;
         }
 
@@ -209,14 +210,18 @@ namespace osmium
                 desired.dmFields |= DM_DISPLAYFREQUENCY;
             }
 
-            LONG rc = ChangeDisplaySettingsExW(
-                gdiDeviceName.c_str(), &desired, nullptr, CDS_UPDATEREGISTRY | CDS_GLOBAL, nullptr);
-            if (rc != DISP_CHANGE_SUCCESSFUL && (desired.dmFields & DM_DISPLAYFREQUENCY) != 0)
+            LONG rc = DISP_CHANGE_FAILED;
+            HostSystemAgent::RunOnInputDesktop([&]()
             {
-                desired.dmFields &= ~DM_DISPLAYFREQUENCY;
                 rc = ChangeDisplaySettingsExW(
                     gdiDeviceName.c_str(), &desired, nullptr, CDS_UPDATEREGISTRY | CDS_GLOBAL, nullptr);
-            }
+                if (rc != DISP_CHANGE_SUCCESSFUL && (desired.dmFields & DM_DISPLAYFREQUENCY) != 0)
+                {
+                    desired.dmFields &= ~DM_DISPLAYFREQUENCY;
+                    rc = ChangeDisplaySettingsExW(
+                        gdiDeviceName.c_str(), &desired, nullptr, CDS_UPDATEREGISTRY | CDS_GLOBAL, nullptr);
+                }
+            });
             if (rc != DISP_CHANGE_SUCCESSFUL)
             {
                 OSM_LOG_WARN("ChangeDisplaySettingsExW(%ls, %dx%d@%d) returned %ld",
