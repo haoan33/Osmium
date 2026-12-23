@@ -2769,6 +2769,37 @@ class RemoteSessionController extends ChangeNotifier {
     engine.sendUnicodeText(_sessionHandle, text);
   }
 
+  /// Dismisses the Windows lock-screen curtain, clears any stray character if
+  /// the password field was already focused, types [password] via the secure
+  /// desktop input path, and presses Enter. The password is never logged.
+  Future<bool> unlockHostWithPassword(String password) async {
+    final sess = _sessionHandle;
+    if (_viewOnly || sess == null || password.isEmpty) return false;
+    bool alive() => !_disposed && _sessionHandle == sess;
+
+    tapKey(WinKeys.space);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    if (!alive()) return false;
+
+    final keyA = WinKeys.byLabel['A'];
+    if (keyA != null) {
+      sendCombo([WinKeys.lCtrl, keyA]);
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      if (!alive()) return false;
+    }
+
+    tapKey(WinKeys.backspace);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    if (!alive()) return false;
+
+    sendUnicodeText(password);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (!alive()) return false;
+
+    tapKey(WinKeys.enter);
+    return true;
+  }
+
   Future<bool> refreshAccessibilityServiceStatus() async {
     if (!Platform.isAndroid) return false;
     final status = await platformBridge.getAccessibilityKeyboardStatus();

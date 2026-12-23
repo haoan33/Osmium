@@ -1359,7 +1359,20 @@ namespace osmium
         // Switch Windows display topology to exclusive virtual display (hide/deactivate physical monitors).
         if (!SwitchToExclusiveVirtualTopologyLocked(m_VirtualDeviceName, targetWidth, targetHeight, vddHz))
         {
-            OSM_LOG_WARN("Exclusive virtual display topology switch did not complete; keeping virtual display active");
+            OSM_LOG_WARN("Exclusive virtual display topology switch failed; unplugging virtual display slot=%u to avoid capturing a blank extended desktop",
+                         m_VirtualSlotId);
+            vdd.UnplugDisplay(m_VirtualSlotId);
+            m_HasVirtualSlot = false;
+            m_VirtualSlotId = 0;
+            m_VirtualDeviceName.clear();
+            m_VirtualDisplayIndex = -1;
+            RestoreSavedTopologyLocked();
+            RestorePhysicalDevModeLocked();
+            res.status = HostDisplayMatchStatus::Failed;
+            res.topologyOrModeChanged = true;
+            res.displayIndex = m_OriginalDisplayIndex;
+            res.targetDeviceName = L"";
+            return res;
         }
 
         // Refresh DXGI display index after topology switch (becomes 0 when sole active display).

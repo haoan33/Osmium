@@ -44,6 +44,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
   bool _touchGameMode = true;
   String? _editingButtonId;
   bool _touchEditorOpen = false;
+  String? _savedUnlockPassword;
 
   @override
   void initState() {
@@ -80,6 +81,7 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
     });
 
     unawaited(_loadTouchLayouts());
+    unawaited(_loadUnlockPassword());
     scheduleMicrotask(_startConnect);
   }
 
@@ -180,6 +182,52 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
       _touchEnabled = loaded.enabled;
       _touchGameMode = loaded.gameMode;
     });
+  }
+
+  Future<void> _loadUnlockPassword() async {
+    final pwd = await ref
+        .read(secureStorageProvider)
+        .loadUnlockPassword(widget.request.targetDeviceId);
+    if (!mounted) return;
+    setState(() => _savedUnlockPassword = pwd);
+  }
+
+  Future<bool> _unlockHostWithSavedPassword() async {
+    final pwd = _savedUnlockPassword;
+    if (pwd == null || pwd.isEmpty) return false;
+    final ok = await _session.unlockHostWithPassword(pwd);
+    if (ok) {
+      _session.showToast('已发送解锁密码');
+    } else {
+      _session.showToast('当前状态无法发送解锁密码');
+    }
+    return ok;
+  }
+
+  Future<void> _saveUnlockPassword(
+    String password, {
+    bool unlockAfterSave = false,
+  }) async {
+    await ref
+        .read(secureStorageProvider)
+        .saveUnlockPassword(widget.request.targetDeviceId, password);
+    if (!mounted) return;
+    setState(() => _savedUnlockPassword = password);
+    if (unlockAfterSave) {
+      final ok = await _session.unlockHostWithPassword(password);
+      _session.showToast(ok ? '已保存并发送解锁密码' : '已保存开机密码');
+    } else {
+      _session.showToast('已加密保存开机密码');
+    }
+  }
+
+  Future<void> _clearUnlockPassword() async {
+    await ref
+        .read(secureStorageProvider)
+        .clearUnlockPassword(widget.request.targetDeviceId);
+    if (!mounted) return;
+    setState(() => _savedUnlockPassword = null);
+    _session.showToast('已清除保存的开机密码');
   }
 
   List<TouchButtonSpec> get _activeTouchButtons {
@@ -427,6 +475,12 @@ class _RemoteSessionPageState extends ConsumerState<RemoteSessionPage> {
               onDisconnect: _exitSession,
               onRetry: _startConnect,
               onSwitchConnectionRoute: _reconnectWithRouteMode,
+              hasSavedUnlockPassword:
+                  _savedUnlockPassword != null &&
+                      _savedUnlockPassword!.isNotEmpty,
+              onUnlockHost: _unlockHostWithSavedPassword,
+              onSaveUnlockPassword: _saveUnlockPassword,
+              onClearUnlockPassword: _clearUnlockPassword,
             ),
             if (_touchEditorOpen)
               TouchLayoutEditorSheet(

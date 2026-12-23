@@ -365,6 +365,7 @@ namespace
         HostVideoSettings requestedVideoSettings;
         HostVideoSettings videoSettings;
         HostDisplayModeRequest requestedDisplayMode;
+        bool deferredDisplayModeApply = false;
         int32_t lastVddWarnW = 0;
         int32_t lastVddWarnH = 0;
         bool lastHostHdr = false;
@@ -1623,10 +1624,51 @@ namespace
                     if (dispReq.scalePercent <= 0) dispReq.scalePercent = 150;
                 }
 
+                bool hostRestrictedForDisplay = false;
+                {
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    hostRestrictedForDisplay = ctx->sessionLocked || ctx->secureDesktopActive;
+                }
+                if (!hostRestrictedForDisplay)
+                {
+                    hostRestrictedForDisplay =
+                        HostSystemAgent::IsSessionLocked() || HostSystemAgent::IsInputDesktopSecure();
+                }
+
+                if (dispReq.mode == proto::DisplayResolutionMode::FollowHost)
+                {
+                    std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                    ctx->deferredDisplayModeApply = false;
+                }
+
+                const bool deferForSecureDesktop =
+                    hostRestrictedForDisplay &&
+                    !ctx->displayModeCtrl.IsUsingVirtualDisplay() &&
+                    dispReq.mode != proto::DisplayResolutionMode::FollowHost;
+
                 const bool shouldInvokeDisplayCtrl =
-                    dispReq.mode != proto::DisplayResolutionMode::FollowHost ||
-                    dispReq.scalePercent > 0 ||
-                    ctx->displayModeCtrl.IsActive();
+                    !deferForSecureDesktop &&
+                    (dispReq.mode != proto::DisplayResolutionMode::FollowHost ||
+                     dispReq.scalePercent > 0 ||
+                     ctx->displayModeCtrl.IsActive());
+
+                if (deferForSecureDesktop)
+                {
+                    bool shouldLog = false;
+                    {
+                        std::lock_guard<std::mutex> lock(ctx->cfgMutex);
+                        if (!ctx->deferredDisplayModeApply)
+                        {
+                            ctx->deferredDisplayModeApply = true;
+                            shouldLog = true;
+                        }
+                    }
+                    if (shouldLog)
+                    {
+                        OSM_LOG_INFO("Deferring display resolution mode (%d, %dx%d) while host desktop is locked/secure; keeping primary display",
+                                     static_cast<int>(dispReq.mode), dispReq.width, dispReq.height);
+                    }
+                }
 
                 if (shouldInvokeDisplayCtrl)
                 {
@@ -3108,6 +3150,7 @@ namespace
                 // Windows moves input between the logon UI and the desktop.
                 const bool curSecure = HostSystemAgent::IsInputDesktopSecure() || ctx->capture.OnSecureDesktop();
                 bool desktopChanged = false;
+                bool resumeDeferredDisplayMode = false;
                 {
                     std::lock_guard<std::mutex> lock(ctx->cfgMutex);
                     if (curLocked != ctx->sessionLocked || curSecure != ctx->secureDesktopActive)
@@ -3120,6 +3163,17 @@ namespace
                             ctx->desktopInputResetPending.store(true);
                         desktopChanged = true;
                     }
+                    if (!(curLocked || curSecure) && ctx->deferredDisplayModeApply)
+                    {
+                        ctx->deferredDisplayModeApply = false;
+                        resumeDeferredDisplayMode = true;
+                    }
+                }
+                if (resumeDeferredDisplayMode)
+                {
+                    OSM_LOG_INFO("Host desktop unlocked; applying deferred display resolution mode");
+                    ctx->reconfigNeeded.store(true);
+                    ctx->NotifyVideoLoop();
                 }
                 if (desktopChanged)
                 {
@@ -3954,6 +4008,10 @@ namespace
                         ctx->requestedDisplayMode.width = p->width;
                         ctx->requestedDisplayMode.height = p->height;
                         ctx->requestedDisplayMode.scalePercent = p->scalePercent;
+                        if (reqMode == proto::DisplayResolutionMode::FollowHost)
+                        {
+                            ctx->deferredDisplayModeApply = false;
+                        }
                         ctx->requestedVideoSettings.matchClientResolution = false;
                         ctx->videoSettings.matchClientResolution = false;
                     }

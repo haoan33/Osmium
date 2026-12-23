@@ -19,6 +19,7 @@ import '../../../core/theme/osmium_theme.dart';
 import '../../../services/session/remote_session_controller.dart';
 import 'connect_transition_overlay.dart';
 import 'control_panel_sheet.dart';
+import 'lock_screen_unlock_overlay.dart';
 import 'osd_capsule.dart';
 import 'remote_chat_sheet.dart';
 import 'session_rail.dart';
@@ -63,6 +64,10 @@ class SessionView extends StatefulWidget {
     this.chatSupported = true,
     this.onOpenChat,
     this.onCloseChat,
+    this.hasSavedUnlockPassword = false,
+    this.onUnlockHost,
+    this.onSaveUnlockPassword,
+    this.onClearUnlockPassword,
   });
 
   final RemoteSessionController controller;
@@ -101,6 +106,11 @@ class SessionView extends StatefulWidget {
   final bool chatSupported;
   final VoidCallback? onOpenChat;
   final VoidCallback? onCloseChat;
+  final bool hasSavedUnlockPassword;
+  final Future<bool> Function()? onUnlockHost;
+  final Future<void> Function(String password, {bool unlockAfterSave})?
+      onSaveUnlockPassword;
+  final Future<void> Function()? onClearUnlockPassword;
 
   @override
   State<SessionView> createState() => _SessionViewState();
@@ -609,6 +619,25 @@ class _SessionViewState extends State<SessionView>
               chatService: widget.controller.chatService,
               platformBridge: widget.controller.platformBridge,
               onClose: widget.onCloseChat!,
+            ),
+
+          // Floating one-tap Windows lock-screen unlock prompt
+          if (widget.onUnlockHost != null &&
+              widget.onSaveUnlockPassword != null &&
+              widget.onClearUnlockPassword != null)
+            LockScreenUnlockOverlay(
+              signals: widget.signals,
+              hasSavedPassword: widget.hasSavedUnlockPassword,
+              visibleAllowed: !widget.panelOpen &&
+                  !widget.chatOpen &&
+                  !widget.touchEditorOpen &&
+                  !widget.touchEditing &&
+                  widget.keyboardMode == KeyboardOverlayMode.none,
+              bottomInset: railBottomInset,
+              rightInset: railRightInset,
+              onUnlock: widget.onUnlockHost!,
+              onSavePassword: widget.onSaveUnlockPassword!,
+              onClearPassword: widget.onClearUnlockPassword!,
             ),
 
           // Staged connection transition & error recovery overlay
