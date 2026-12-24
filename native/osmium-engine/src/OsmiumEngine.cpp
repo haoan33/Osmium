@@ -1733,6 +1733,8 @@ namespace
 
             if (needCaptureInit)
             {
+                ctx->capture.SetSoftwareCursorOutput(
+                    ctx->isExtendedDisplay || ctx->displayModeCtrl.IsUsingVirtualDisplay());
                 if (!ctx->capture.Initialize(dispIdx, capCursor, captureTargetDevice))
                 {
                     if (!ctx->isExtendedDisplay && ctx->displayModeCtrl.IsUsingVirtualDisplay())
@@ -1740,6 +1742,7 @@ namespace
                         const auto fallbackRes = ctx->displayModeCtrl.Restore(nullptr);
                         dispIdx = fallbackRes.displayIndex;
                         captureTargetDevice.clear();
+                        ctx->capture.SetSoftwareCursorOutput(false);
                     }
                     if (!ctx->isExtendedDisplay && ctx->capture.Initialize(dispIdx, capCursor))
                     {

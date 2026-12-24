@@ -15,8 +15,8 @@
   #define OutputArchSuffix ""
 #endif
 #define AppName       "Osmium"
-#define AppVersion    "1.6.2.0"
-#define AppVersionNum "1.6.2.0"
+#define AppVersion    "1.6.3.0"
+#define AppVersionNum "1.6.3.0"
 #define AppPublisher  "Osmium"
 #define AppExe        "Osmium.exe"
 #define AppId         "{{D84B93F2-6C1E-4A95-8B27-5E3C1094F6A2}"

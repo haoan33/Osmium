@@ -42,6 +42,7 @@ namespace osmium
         void Shutdown();
 
         void SetCaptureCursor(bool captureCursor) { m_CaptureCursor.store(captureCursor, std::memory_order_relaxed); }
+        void SetSoftwareCursorOutput(bool enabled) { m_SoftwareCursorOutput.store(enabled, std::memory_order_relaxed); }
 
         void SetNv12OutputSize(int width, int height, ID3D11Device* encoderDevice = nullptr)
         {
@@ -113,6 +114,8 @@ namespace osmium
         int m_DisplayIndex = 0;
         std::wstring m_TargetDeviceName;
         std::atomic<bool> m_CaptureCursor{true};
+        std::atomic<bool> m_SoftwareCursorOutput{false};
+        bool m_DetectedSoftwareCursorOutput = false;
         int m_Width = 1920;
         int m_Height = 1080;
         int m_RefreshRateHz = 0;

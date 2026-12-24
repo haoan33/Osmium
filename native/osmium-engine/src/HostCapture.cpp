@@ -438,6 +438,7 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         m_DxgiPointerW = 0;
         m_DxgiPointerH = 0;
         m_DxgiPointerShapeGen = 0;
+        m_DetectedSoftwareCursorOutput = false;
         m_DxgiPointerRawBuf.clear();
         m_DxgiPointerBlack.clear();
         m_DxgiPointerWhite.clear();
@@ -1215,6 +1216,54 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
         }
 
         m_DeviceName = targetDesc.DeviceName;
+        m_DetectedSoftwareCursorOutput = false;
+        {
+            auto containsToken = [](const wchar_t* text, const wchar_t* token) -> bool
+            {
+                if (!text || !*text) return false;
+                std::wstring lower(text);
+                for (wchar_t& ch : lower)
+                {
+                    if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+                }
+                return lower.find(token) != std::wstring::npos;
+            };
+            DISPLAY_DEVICEW adapterDev{};
+            adapterDev.cb = sizeof(adapterDev);
+            for (DWORD ai = 0; EnumDisplayDevicesW(nullptr, ai, &adapterDev, 0); ++ai)
+            {
+                if (_wcsicmp(adapterDev.DeviceName, m_DeviceName.c_str()) == 0)
+                {
+                    if (containsToken(adapterDev.DeviceString, L"osmium") ||
+                        containsToken(adapterDev.DeviceID, L"osmium") ||
+                        containsToken(adapterDev.DeviceString, L"indirect display") ||
+                        containsToken(adapterDev.DeviceString, L"virtual display"))
+                    {
+                        m_DetectedSoftwareCursorOutput = true;
+                    }
+                    break;
+                }
+            }
+            if (!m_DetectedSoftwareCursorOutput)
+            {
+                DISPLAY_DEVICEW monDev{};
+                monDev.cb = sizeof(monDev);
+                if (EnumDisplayDevicesW(m_DeviceName.c_str(), 0, &monDev, 0))
+                {
+                    if (containsToken(monDev.DeviceString, L"osmium") ||
+                        containsToken(monDev.DeviceID, L"osmium") ||
+                        containsToken(monDev.DeviceString, L"virtual"))
+                    {
+                        m_DetectedSoftwareCursorOutput = true;
+                    }
+                }
+            }
+            if (m_DetectedSoftwareCursorOutput)
+            {
+                OSM_LOG_INFO("HostCapture detected software-cursor indirect display (%ls); skipping GDI cursor overlay to avoid double cursor",
+                             m_DeviceName.c_str());
+            }
+        }
         m_OutputColorSpace = DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
         ComPtr<IDXGIOutput6> output6;
         if (SUCCEEDED(targetOutput.As(&output6)) && output6)
@@ -1623,6 +1672,18 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                     shapeUpdated = true;
                 }
             }
+        }
+        else if (m_SoftwareCursorOutput.load(std::memory_order_relaxed) || m_DetectedSoftwareCursorOutput)
+        {
+            // Indirect/virtual displays without hardware cursor support (e.g. OsmiumVdd) already
+            // have DWM composite the cursor directly into `source` at the monitor's native DPI.
+            // Overlaying a second GDI cursor produces a big+small double cursor locked together.
+            if (!freshFrame && nv12.hasDrawnCursor)
+            {
+                restoreOldBox();
+                outChanged = true;
+            }
+            return true;
         }
         else
         {
@@ -2767,6 +2828,12 @@ float4 main(float4 pos : SV_POSITION) : SV_TARGET {
                     }
                 }
             }
+            return;
+        }
+
+        if (m_Duplication && (m_SoftwareCursorOutput.load(std::memory_order_relaxed) || m_DetectedSoftwareCursorOutput))
+        {
+            // DWM already composited the cursor into the captured DXGI frame on OsmiumVdd.
             return;
         }
 
